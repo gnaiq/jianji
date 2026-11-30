@@ -7,9 +7,7 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "budgets",
-    // (categoryId, year, month, period) 逻辑唯一；categoryId 为 NULL 时仍参与唯一约束
-    // （SQLite 中 NULL 参与 UNIQUE 视为不同值，但本项目总预算至多一条，应用层 upsert 保证不重复）
-    indices = [Index(value = ["categoryId", "year", "month", "period"], unique = true)],
+    indices = [Index(value = ["categoryId", "year", "month", "period"])],
     foreignKeys = [ForeignKey(
         entity = Category::class,
         parentColumns = ["id"],

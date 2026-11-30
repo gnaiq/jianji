@@ -2,6 +2,9 @@ package com.example.jianji.core.backup
 
 import android.content.Context
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.workDataOf
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -23,6 +26,17 @@ object BackupScheduler {
     const val KEY_IMMEDIATE_BACKUP = "immediate_backup_enabled"
     const val KEY_LAST_BACKUP_AT = "auto_backup_last_at"
     private const val WORK_NAME = "auto_backup"
+    internal const val IMMEDIATE_WORK = "immediate_backup"
+
+    fun scheduleImmediate(context: Context) {
+        if (!isImmediateBackupEnabled(context)) return
+        val request = OneTimeWorkRequestBuilder<AutoBackupWorker>()
+            .setInitialDelay(5, TimeUnit.SECONDS)
+            .setInputData(workDataOf(IMMEDIATE_WORK to true))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(IMMEDIATE_WORK, ExistingWorkPolicy.REPLACE, request)
+    }
+
 
     fun getIntervalDays(context: Context): Int {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -38,6 +52,7 @@ object BackupScheduler {
     fun setImmediateBackupEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_IMMEDIATE_BACKUP, enabled).apply()
+        if (!enabled) WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK)
     }
 
     /** 上次自动备份完成时间（毫秒），0 表示尚未执行过 */

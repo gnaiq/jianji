@@ -57,14 +57,18 @@ fun ImportDialog(
                             jsonText, JianjiDatabase.getDatabase(context.applicationContext), context
                         )
                         importing = false
-                        val ok = result.transactionCount > 0 || result.categoryCount > 0
+                        val ok = result.isFullRestore || result.transactionCount > 0 || result.categoryCount > 0
                         if (ok) {
                             val detail = if (result.isFullRestore) "（已恢复账户/预算/周期/模板）"
                                 else "（旧格式备份，仅恢复交易+分类）"
                             val parts = mutableListOf<String>()
                             if (result.transactionCount > 0) parts.add("${result.transactionCount} 笔交易")
                             if (result.categoryCount > 0) parts.add("${result.categoryCount} 个分类")
-                            val skipNote = if (result.skippedCount > 0) "，跳过 ${result.skippedCount} 笔无效记录" else ""
+                            if (parts.isEmpty()) parts.add("账本设置")
+                            val skipNote = if (result.skippedReasons.isEmpty()) "" else {
+                                val reasons = result.skippedReasons.entries.joinToString("、") { (reason, count) -> "$reason $count 条" }
+                                "，跳过 ${result.skippedCount} 条（$reasons）"
+                            }
                             Toast.makeText(context, "恢复成功，导入 ${parts.joinToString("、")}$detail$skipNote", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         } else {

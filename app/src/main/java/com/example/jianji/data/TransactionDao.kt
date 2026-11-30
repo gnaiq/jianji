@@ -1,9 +1,12 @@
 package com.example.jianji.data
 
+import androidx.paging.PagingSource
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDateTime
@@ -29,10 +32,27 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC")
     fun getAllTransactions(): Flow<List<Transaction>>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL)")
+    fun observeHasTransactions(): Flow<Boolean>
+
+    @RawQuery(observedEntities = [Transaction::class, Category::class, TransactionTagCrossRef::class])
+    fun pageHistory(query: SupportSQLiteQuery): PagingSource<Int, Transaction>
+
+    @Query("""
+        SELECT t.* FROM transactions t LEFT JOIN categories c ON c.id = t.categoryId
+        WHERE t.deleted_at IS NULL
+        AND (t.description GLOB :pattern OR c.name GLOB :pattern)
+        ORDER BY t.date DESC, t.id DESC
+    """)
+    fun searchByText(pattern: String): Flow<List<Transaction>>
+
+    @Query("UPDATE transactions SET deleted_at = :deletedAt WHERE id = :id AND deleted_at IS NULL")
+    suspend fun softDeleteById(id: Long, deletedAt: LocalDateTime)
+
     @Query("""
         SELECT * FROM transactions
         WHERE deleted_at IS NULL AND date >= :startDate AND date < :endDate
-        ORDER BY date DESC
+        ORDER BY date DESC, id DESC
     """)
     fun getTransactionsByDateRange(startDate: LocalDateTime, endDate: LocalDateTime): Flow<List<Transaction>>
 
@@ -130,6 +150,13 @@ interface TransactionDao {
     """)
     fun observeAccountBalances(): Flow<List<AccountBalance>>
 
+    @Query("""
+        SELECT CAST(substr(date, 1, 4) AS INTEGER) AS year, COALESCE(SUM(amount_cents), 0) AS expenseCents
+        FROM transactions WHERE deleted_at IS NULL AND type = 'EXPENSE' AND date >= :start AND date < :end
+        GROUP BY substr(date, 1, 4)
+    """)
+    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime): Flow<List<AnnualExpense>>
+
     // 高频分类：按交易笔数降序，取各类型前 6 个 categoryId
     @Query("""
         SELECT categoryId, COUNT(*) as count FROM transactions
@@ -140,3 +167,5 @@ interface TransactionDao {
 }
 
 data class CategoryUsage(val categoryId: Long, val count: Int)
+
+data class AnnualExpense(val year: Int, val expenseCents: Long)

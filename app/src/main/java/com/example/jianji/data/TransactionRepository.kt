@@ -1,6 +1,9 @@
 package com.example.jianji.data
 
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
 import kotlinx.coroutines.flow.Flow
+import com.example.jianji.core.common.MoneyExpression
 import java.time.LocalDateTime
 import java.time.YearMonth
 import com.example.jianji.data.*
@@ -8,6 +11,16 @@ import com.example.jianji.data.*
 
 class TransactionRepository(private val transactionDao: TransactionDao) {
     fun getAllTransactions(): Flow<List<Transaction>> = transactionDao.getAllTransactions()
+
+    fun observeHasTransactions(): Flow<Boolean> = transactionDao.observeHasTransactions()
+
+    fun pageHistory(filters: SearchFilters) =
+        Pager(PagingConfig(pageSize = 50, maxSize = 300)) { transactionDao.pageHistory(filters.toHistoryQuery()) }.flow
+
+    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime) =
+        transactionDao.observeAnnualExpenses(start, end)
+
+    fun searchByText(text: String): Flow<List<Transaction>> = transactionDao.searchByText(text.toSearchPattern())
 
     fun getTransactionsByDateRange(startDate: LocalDateTime, endDate: LocalDateTime): Flow<List<Transaction>> =
         transactionDao.getTransactionsByDateRange(startDate, endDate)
@@ -22,28 +35,26 @@ class TransactionRepository(private val transactionDao: TransactionDao) {
         transactionDao.getByAccount(accountId)
 
     suspend fun insertTransaction(transaction: Transaction): Long {
-        // B1-2 数据层兜底：转账交易必须有转出/转入账户且不可相同，
-        // 防止绕过 UI 校验（导入/API）写入悬空转账导致对账缺口。
-        if (transaction.type == TransactionType.TRANSFER) {
-            require(transaction.accountId != null) { "TRANSFER 必须指定转出账户 accountId" }
-            require(transaction.toAccountId != null) { "TRANSFER 必须指定转入账户 toAccountId" }
-            require(transaction.accountId != transaction.toAccountId) { "TRANSFER 转出与转入账户不可相同" }
-        }
+        transaction.requireValidTransaction()
         return transactionDao.insert(transaction)
     }
 
-    suspend fun insertAll(transactions: List<Transaction>): List<Long> =
-        transactionDao.insertAll(transactions)
+    suspend fun insertAll(transactions: List<Transaction>): List<Long> {
+        transactions.forEach { it.requireValidTransaction() }
+        return transactionDao.insertAll(transactions)
+    }
 
-    suspend fun updateTransaction(transaction: Transaction) =
+    suspend fun updateTransaction(transaction: Transaction) {
+        transaction.requireValidTransaction()
         transactionDao.update(transaction)
+    }
 
     suspend fun deleteTransaction(transaction: Transaction) =
         transactionDao.delete(transaction)
 
     // 软删（回收站，§5）：标记 deleted_at，不物理删除
     suspend fun softDelete(transaction: Transaction) =
-        transactionDao.update(transaction.copy(deletedAt = LocalDateTime.now()))
+        transactionDao.softDeleteById(transaction.id, LocalDateTime.now())
 
     fun getDeletedTransactions(): Flow<List<Transaction>> =
         transactionDao.getDeletedTransactions()
@@ -113,3 +124,15 @@ data class BudgetProgress(
     val budget: Double,
     val ratio: Double // 0.0 ~ 1.0+, 超过 1.0 表示超支
 )
+
+
+internal fun Transaction.requireValidTransaction(enforceAmountLimit: Boolean = true) {
+    require(amountCents > 0 && (!enforceAmountLimit || amountCents <= MoneyExpression.MAX_CENTS)) {
+        "金额超出可记账范围"
+    }
+    if (type == TransactionType.TRANSFER) {
+        require(accountId != null && toAccountId != null && accountId != toAccountId) {
+            "转账需要两个不同的账户"
+        }
+    }
+}

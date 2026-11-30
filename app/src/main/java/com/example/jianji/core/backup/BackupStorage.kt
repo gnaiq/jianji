@@ -2,6 +2,7 @@ package com.example.jianji.core.backup
 
 import android.content.ContentValues
 import android.content.Context
+import android.util.AtomicFile
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -24,20 +25,41 @@ object BackupStorage {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw RuntimeException("无法写入共享存储")
-            resolver.openOutputStream(uri)?.use { os ->
-                os.write(content.toByteArray(Charsets.UTF_8))
-                os.flush()
-            } ?: throw RuntimeException("无法打开输出流")
+            try {
+                resolver.openOutputStream(uri)?.use { stream ->
+                    stream.writer(Charsets.UTF_8).let { writer ->
+                        writer.write(content)
+                        writer.flush()
+                    }
+                } ?: error("无法打开输出流")
+                check(resolver.update(uri, ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }, null, null) == 1) { "无法发布备份文件" }
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
             return fileName
         } else {
             // 公共 Download 目录：卸载 APP 后依然保留，重新安装可恢复
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             dir.mkdirs()
             val file = File(dir, fileName)
-            file.writeText(content)
+            val atomicFile = AtomicFile(file)
+            val stream = atomicFile.startWrite()
+            try {
+                val writer = stream.writer(Charsets.UTF_8)
+                writer.write(content)
+                writer.flush()
+                atomicFile.finishWrite(stream)
+            } catch (e: Exception) {
+                atomicFile.failWrite(stream)
+                throw e
+            }
             return file.name
         }
     }
@@ -54,7 +76,7 @@ object BackupStorage {
      */
     fun saveAutoBackup(context: Context, content: String) {
         val ts = java.time.LocalDateTime.now()
-            .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS"))
         save(context, "${AUTO_PREFIX}_$ts.json", "application/json", content)
         list(context)
             .filter { it.name.startsWith(AUTO_PREFIX) }
@@ -72,7 +94,7 @@ object BackupStorage {
                 MediaStore.Downloads.DISPLAY_NAME,
                 MediaStore.Downloads.SIZE
             )
-            val sel = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
+            val sel = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ? AND ${MediaStore.Downloads.IS_PENDING} = 0"
             val selArgs = arrayOf("$PREFIX%")
             resolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI, proj, sel, selArgs,
@@ -92,7 +114,7 @@ object BackupStorage {
         } else {
             // pre-Q：与 save() 写入同一公共 Download 目录，避免「写公共目录、读私有目录」的不一致（P0-3）
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            dir?.listFiles { f -> f.isFile && f.name.startsWith(PREFIX) }
+            dir?.listFiles { f -> f.isFile && f.name.startsWith(PREFIX) && !f.name.endsWith(".new") && !f.name.endsWith(".bak") }
                 ?.sortedByDescending { it.lastModified() }
                 ?.forEach { result.add(BackupFileEntry(Uri.fromFile(it), it.name, it.length())) }
         }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -42,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.jianji.data.*
+import com.example.jianji.core.common.MoneyExpression
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
@@ -55,23 +57,28 @@ fun AddTransactionDialog(
     accounts: List<Account> = emptyList(),
     accountBalances: Map<Long, Double> = emptyMap(),
     tags: List<Tag> = emptyList(),
-    initialTagIds: List<Long> = emptyList(),
+    initialTagIds: List<Long>? = emptyList(),
+    isSaving: Boolean = false,
+    saveError: String? = null,
     onRequestAddTag: () -> Unit = {},
     onDismiss: () -> Unit,
     onRequestAddCategory: (TransactionType) -> Unit = {},
     topCategoryIds: Map<TransactionType, List<Long>> = emptyMap(),
-    onConfirm: (categoryId: Long, amount: Double, type: TransactionType, description: String, date: LocalDateTime, accountId: Long?, toAccountId: Long?, tagIds: List<Long>) -> Unit
+    onConfirm: (categoryId: Long, amountCents: Long, type: TransactionType, description: String, date: LocalDateTime, accountId: Long?, toAccountId: Long?, tagIds: List<Long>) -> Unit
 ) {
     var selectedType by remember { mutableStateOf(editingTransaction?.type ?: TransactionType.EXPENSE) }
     var selectedCategoryId by remember { mutableStateOf<Long?>(editingTransaction?.categoryId) }
     var selectedAccountId by remember { mutableStateOf<Long?>(editingTransaction?.accountId) }
     var selectedToAccountId by remember { mutableStateOf<Long?>(editingTransaction?.toAccountId) }
-    var amount by remember { mutableStateOf(editingTransaction?.amountCents?.let { (it / 100.0).toString() } ?: "") }
+    var amount by remember { mutableStateOf(editingTransaction?.amountCents?.let(MoneyExpression::formatCents) ?: "") }
     var description by remember { mutableStateOf(editingTransaction?.description ?: "") }
     var selectedDate by remember { mutableStateOf(editingTransaction?.date ?: LocalDateTime.now()) }
     var showCategoryPicker by remember { mutableStateOf(false) }
     // §6 标签多选
-    var selectedTagIds by remember { mutableStateOf(initialTagIds.toSet()) }
+    var selectedTagIds by remember { mutableStateOf(initialTagIds?.toSet()) }
+    LaunchedEffect(initialTagIds) {
+        if (selectedTagIds == null && initialTagIds != null) selectedTagIds = initialTagIds.toSet()
+    }
 
     // 自动选择默认分类
     LaunchedEffect(categories, selectedType) {
@@ -99,16 +106,16 @@ fun AddTransactionDialog(
             filteredCategories.filter { !it.isMajor }.take(6)
         }
     }
-    // 支持计算器表达式（如 12+3.5）；纯数字也能直接解析
-    val parsedAmount = evalExpression(amount) ?: amount.toDoubleOrNull() ?: 0.0
-    // 金额格式错误提示：表达式解析失败且无法作为纯数字解析时显示错误
-    val isAmountError = amount.isNotEmpty() && evalExpression(amount) == null && amount.toDoubleOrNull() == null
-    val isValid = if (selectedType == TransactionType.TRANSFER) {
-        parsedAmount > 0 && selectedAccountId != null && selectedToAccountId != null
-            && selectedAccountId != selectedToAccountId && transferCategory != null
+    val calculatedAmount = remember(amount) { MoneyExpression.evaluate(amount) }
+    val amountCents = calculatedAmount?.let(MoneyExpression::toCents)
+    val isAmountError = amount.isNotBlank() && amountCents == null
+    val hasRequiredFields = if (selectedType == TransactionType.TRANSFER) {
+        selectedAccountId != null && selectedToAccountId != null &&
+            selectedAccountId != selectedToAccountId && transferCategory != null
     } else {
-        selectedCategory != null && parsedAmount > 0 && parsedAmount <= 99_999_999.99
+        selectedCategory != null
     }
+    val isValid = hasRequiredFields && amountCents != null && selectedTagIds != null && !isSaving
 
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -134,8 +141,6 @@ fun AddTransactionDialog(
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -143,17 +148,21 @@ fun AddTransactionDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (editingTransaction != null) "编辑交易" else "添加交易",
+                    if (editingTransaction != null) "编辑交易" else "记一笔",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
+                IconButton(onClick = onDismiss, enabled = !isSaving) { Icon(Icons.Default.Close, "关闭") }
             }
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 // 收支类型（含转账）：§5 改用分段选择器——天生单行等宽成组，
                 // 杜绝窄屏/大字体下 Button 文字换行导致的「视觉塌成竖排」
                 val types = listOf(
-                    TransactionType.INCOME to "收入",
                     TransactionType.EXPENSE to "支出",
+                    TransactionType.INCOME to "收入",
                     TransactionType.TRANSFER to "转账"
                 )
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -163,21 +172,54 @@ fun AddTransactionDialog(
                             onClick = { selectedType = type },
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = types.size),
                             colors = SegmentedButtonDefaults.colors(
-                                // 保留原三色语义：收入=主色 / 支出=错误色 / 转账=第三色
-                                activeContainerColor = when (type) {
-                                    TransactionType.INCOME -> MaterialTheme.colorScheme.primaryContainer
-                                    TransactionType.EXPENSE -> MaterialTheme.colorScheme.errorContainer
-                                    else -> MaterialTheme.colorScheme.tertiaryContainer
-                                }
+                                activeContainerColor = MaterialTheme.colorScheme.primary,
+                                activeContentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) { Text(label, maxLines = 1, softWrap = false) }
                     }
                 }
 
+                // 金额输入：始终可见，0 点击可输入
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = {
+                        if (it.length <= 16 && (it.isEmpty() || it.matches(Regex("^[0-9.]*$")))) amount = it
+                    },
+                    label = { Text("金额") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    prefix = { Text("¥") },
+                    isError = isAmountError,
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.Start, fontFeatureSettings = AMOUNT_FONT_FEATURES),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            keyboardController?.hide()
+                            showCalculator = true
+                        }) {
+                            Icon(Icons.Filled.Calculate, contentDescription = "打开计算器")
+                        }
+                    }
+                )
+
+                // 金额格式错误提示
+                if (isAmountError) {
+                    Text(
+                        "请输入 0.01 到 99,999,999.99 元之间的有效金额",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
                 // 快捷模板
                 if (filteredTemplates.isNotEmpty()) {
                     Text("快捷模板", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -187,7 +229,7 @@ fun AddTransactionDialog(
                             Card(
                                 modifier = Modifier.clickable {
                                     selectedCategoryId = template.categoryId
-                                    amount = (template.amountCents / 100.0).toString()
+                                    amount = MoneyExpression.formatCents(template.amountCents)
                                     description = template.description
                                     selectedAccountId = template.accountId
                                 },
@@ -225,6 +267,7 @@ fun AddTransactionDialog(
 
                 // 分类选择（转账无需分类）——v2 §5.3 高频 Chip + 更多
                 if (selectedType != TransactionType.TRANSFER) {
+                    Text("分类", style = MaterialTheme.typography.titleSmall)
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -266,8 +309,9 @@ fun AddTransactionDialog(
                     val selectedAccount = accounts.find { it.id == selectedAccountId }
                         ?: accounts.firstOrNull { it.isDefault }
 
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { showAccountPicker = true },
+                    OutlinedCard(
+                        onClick = { showAccountPicker = true },
+                        modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Row(
@@ -275,9 +319,21 @@ fun AddTransactionDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("${selectedAccount?.icon ?: "💳"} ${selectedAccount?.name ?: "无账户"}  ${selectedAccount?.id?.let { "¥%.2f".format(accountBalances[it] ?: 0.0) } ?: ""}",
-                                style = MaterialTheme.typography.bodyLarge)
-                            Text("选择账户 >", style = MaterialTheme.typography.labelSmall)
+                            Text("账户", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Column(Modifier.weight(2f), horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "${selectedAccount?.icon ?: "💳"} ${selectedAccount?.name ?: "选择账户"}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.End
+                                )
+                                selectedAccount?.let { account ->
+                                    Text(
+                                        formatCurrency(accountBalances[account.id] ?: 0.0),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -311,7 +367,7 @@ fun AddTransactionDialog(
                                                         fontWeight = FontWeight.Bold)
                                                     Text("¥%.2f".format(accountBalances[acc.id] ?: 0.0),
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 }
                                             }
                                         }
@@ -326,54 +382,31 @@ fun AddTransactionDialog(
                     }
                 }
 
-                // 金额输入：始终可见，0 点击可输入
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = {
-                        if (it.length <= 16 && (it.isEmpty() || it.matches(Regex("^[0-9.]*$")))) amount = it
-                    },
-                    label = { Text("金额") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = isAmountError,
-                    textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.End),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
-                    trailingIcon = {
-                        IconButton(onClick = { showCalculator = true }) {
-                            Icon(Icons.Filled.Calculate, contentDescription = "打开计算器")
-                        }
-                    }
-                )
+                // 「更多选项」折叠区：日期、标签、描述默认收起
+                TextButton(
+                    onClick = { showMore = !showMore },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (showMore) "收起更多选项 ▲" else "更多选项（日期 / 标签 / 备注）▼") }
 
-                // 金额格式错误提示
-                if (isAmountError) {
-                    Text(
-                        "金额格式无效，请输入数字或计算表达式（如 12+3.5）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-
-                // 标签多选（§6）：始终可见
+                if (showMore) {
+                // 标签多选
                 Text("标签", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     tags.forEach { tag ->
-                        val selected = tag.id in selectedTagIds
+                        val selected = selectedTagIds?.contains(tag.id) == true
                         val tagColor = runCatching { Color(android.graphics.Color.parseColor(tag.color)) }
                             .getOrDefault(MaterialTheme.colorScheme.primary)
                         FilterChip(
                             selected = selected,
+                            enabled = selectedTagIds != null && !isSaving,
                             onClick = {
-                                selectedTagIds = if (selected) selectedTagIds - tag.id else selectedTagIds + tag.id
+                                selectedTagIds = selectedTagIds?.let { ids ->
+                                    if (selected) ids - tag.id else ids + tag.id
+                                }
                             },
                             label = { Text("${tag.icon} ${tag.name}") },
                             colors = FilterChipDefaults.filterChipColors(
@@ -389,13 +422,6 @@ fun AddTransactionDialog(
                     )
                 }
 
-                // 「更多选项」折叠区：日期、描述默认收起
-                TextButton(
-                    onClick = { showMore = !showMore },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (showMore) "收起更多选项 ▲" else "更多选项（日期 / 描述）▼") }
-
-                if (showMore) {
                 // 日期时间选择
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Card(
@@ -419,7 +445,7 @@ fun AddTransactionDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("日期", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(selectedDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
                                 style = MaterialTheme.typography.bodyLarge)
                         }
@@ -446,7 +472,7 @@ fun AddTransactionDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("时间", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(selectedDate.format(DateTimeFormatter.ofPattern("HH:mm")),
                                 style = MaterialTheme.typography.bodyLarge)
                         }
@@ -478,6 +504,10 @@ fun AddTransactionDialog(
                     )
                 }
 
+            }
+                if (saveError != null) {
+                    Text(saveError, color = MaterialTheme.colorScheme.error)
+                }
                 // 底部单一保存键（v2 §5.4 / B-5）：去掉取消键，关闭走顶部 X
                 Spacer(Modifier.height(8.dp))
                 Button(
@@ -486,15 +516,15 @@ fun AddTransactionDialog(
                         val categoryId = if (selectedType == TransactionType.TRANSFER)
                             transferCategory?.id ?: 0L else (selectedCategory?.id ?: 0L)
                         onConfirm(
-                            categoryId, parsedAmount, selectedType, description,
+                            categoryId, requireNotNull(amountCents), selectedType, description,
                             selectedDate.withNano(0), selectedAccountId,
                             if (selectedType == TransactionType.TRANSFER) selectedToAccountId else null,
-                            selectedTagIds.toList()
+                            requireNotNull(selectedTagIds).toList()
                         )
                     },
                     enabled = isValid,
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) { Text(if (editingTransaction != null) "保存修改" else "记一笔", style = MaterialTheme.typography.titleMedium) }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                ) { Text(if (isSaving) "正在保存…" else if (editingTransaction != null) "保存修改" else "保存", style = MaterialTheme.typography.titleMedium) }
                 Spacer(Modifier.height(16.dp))
             }
             if (showCalculator) {
@@ -527,10 +557,10 @@ fun AddTransactionDialog(
                                         maxLines = 1
                                     )
                                     // 实时结果预览：每次输入后自动求值显示
-                                    val preview = if (amount.isNotEmpty()) evalExpression(amount) else null
+                                    val preview = calculatedAmount
                                     if (preview != null) {
                                         Text(
-                                            text = "= ${formatCalc(preview)}",
+                                            text = "= ${preview.stripTrailingZeros().toPlainString()}",
                                             modifier = Modifier.padding(start = 16.dp, end = 16.dp),
                                             style = MaterialTheme.typography.titleLarge,
                                             color = MaterialTheme.colorScheme.primary,
@@ -548,26 +578,21 @@ fun AddTransactionDialog(
                                             val last = amount.lastOrNull()
                                             when {
                                                 key in listOf("+", "−", "×", "÷") -> {
-                                                    // 实时求值：先计算当前表达式再追加运算符
-                                                    if (amount.isNotEmpty() && last !in ops && last != '.') {
-                                                        val r = evalExpression(amount)
-                                                        if (r != null) amount = formatCalc(r)
-                                                        amount += key
-                                                    }
+                                                    if (amount.isNotEmpty() && last !in ops && amount.length < 128) amount += key
                                                 }
                                                 key == "." -> {
-                                                    val seg = amount.split("[-+×÷]".toRegex()).last()
+                                                    val seg = amount.split('+', '−', '-', '×', '÷').last()
                                                     amount += if (amount.isEmpty() || last in ops) "0." else if ("." !in seg) "." else ""
                                                 }
-                                                else -> amount += key
+                                                else -> if (amount.length < 128) amount += key
                                             }
                                         }
                                     }
                                 }
                                 Button(onClick = {
                                     // 完成时自动求值：表达式有结果则代入，无结果则保持原值
-                                    val r = if (amount.isNotEmpty()) evalExpression(amount) else null
-                                    if (r != null) amount = formatCalc(r)
+                                    val r = calculatedAmount
+                                    if (r != null) amount = r.stripTrailingZeros().toPlainString()
                                     showCalculator = false
                                 }, modifier = Modifier.fillMaxWidth()) { Text("完成") }
                                 Spacer(Modifier.height(8.dp))
@@ -583,7 +608,6 @@ fun AddTransactionDialog(
 
 // 计算器底层常量与工具函数
 
-private val EXPR_PATTERN = Regex("^[0-9.+\\-*/ ]+$")
 
 // 计算器键盘布局（不含 =，实时求值替代）
 private val CALC_KEYPAD_ROWS = listOf(
@@ -593,50 +617,6 @@ private val CALC_KEYPAD_ROWS = listOf(
     listOf("C", "0", ".", "+"),
     listOf("⌫")
 )
-
-// 计算器表达式求值（支持 + − × ÷，含运算符优先级），非法返回 null
-private fun evalExpression(input: String): Double? {
-    val s = input.replace('×', '*').replace('÷', '/')
-    if (s.isBlank() || !s.matches(EXPR_PATTERN)) return null
-    return try {
-        val tokens = mutableListOf<String>()
-        var num = ""
-        for (ch in s) {
-            if (ch.isDigit() || ch == '.') num += ch
-            else {
-                if (num.isNotEmpty()) { tokens.add(num); num = "" }
-                if (ch != ' ') tokens.add(ch.toString())
-            }
-        }
-        if (num.isNotEmpty()) tokens.add(num)
-        if (tokens.isEmpty()) return null
-        val nums = mutableListOf(tokens[0].toDouble())
-        val ops = mutableListOf<String>()
-        var i = 1
-        while (i < tokens.size) {
-            val op = tokens[i]
-            val nxt = tokens[i + 1].toDouble()
-            if (op == "*" || op == "/") {
-                val a = nums.removeAt(nums.lastIndex)
-                if (op == "/" && nxt == 0.0) return null
-                nums.add(if (op == "*") a * nxt else a / nxt)
-            } else {
-                nums.add(nxt); ops.add(op)
-            }
-            i += 2
-        }
-        var res = nums[0]
-        for (k in ops.indices) res = if (ops[k] == "+") res + nums[k + 1] else res - nums[k + 1]
-        res
-    } catch (e: Exception) { null }
-}
-
-private fun formatCalc(v: Double): String {
-    val value = if (v.isNaN() || v.isInfinite()) 0.0 else v
-    val bd = java.math.BigDecimal.valueOf(value).setScale(2, java.math.RoundingMode.HALF_UP)
-    return if (bd.stripTrailingZeros().scale() <= 0) bd.toBigInteger().toString()
-    else String.format(java.util.Locale.US, "%.2f", value)
-}
 
 @Composable
 private fun CalculatorKeypad(onInput: (String) -> Unit) {
@@ -715,7 +695,7 @@ private fun TransferAccountPicker(
                                         fontWeight = FontWeight.Bold)
                                     Text("¥%.2f".format(accountBalances[acc.id] ?: 0.0),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -750,7 +730,7 @@ fun CategoryPickerDialog(
                             major.name,
                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         (if (subs.isEmpty()) listOf(major) else subs).forEach { cat ->
                             Card(

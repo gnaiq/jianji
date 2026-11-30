@@ -209,6 +209,27 @@ class DataImportManagerTest {
         assertEquals(1, db.recurringTransactionDao().getAll().size)
     }
 
+    @Test
+    fun backupRoundTripPreservesExactCentsAndRetainedBudgetRows() = runBlocking {
+        val categoryId = db.categoryDao().insert(Category(name = "旧分类", type = CategoryType.EXPENSE))
+        val exact = 9_007_199_254_740_993L
+        val date = java.time.LocalDateTime.parse("2019-01-01T10:00:00")
+        val transactionId = db.transactionDao().insert(
+            Transaction(categoryId = categoryId, amountCents = exact, type = TransactionType.EXPENSE, date = date)
+        )
+        db.budgetDao().insertAll(listOf(
+            Budget(categoryId = categoryId, amountCents = 820, period = BudgetPeriod.MONTHLY, year = 2019, month = 1),
+            Budget(categoryId = categoryId, amountCents = 910, period = BudgetPeriod.MONTHLY, year = 2019, month = 1)
+        ))
+
+        val snapshot = manager.generateExportJson(db)
+        val result = manager.importFromJson(snapshot, db)
+
+        assertEquals(0, result.skippedCount)
+        assertEquals(exact, db.transactionDao().getById(transactionId)?.amountCents)
+        assertEquals(listOf(820L, 910L), db.budgetDao().getAll().map { it.amountCents }.sorted())
+    }
+
     // ---------- 场景④：金额精度，8.20 元 -> amountCents == 820 ----------
     @Test
     fun amountPrecision_820cents() = runBlocking {

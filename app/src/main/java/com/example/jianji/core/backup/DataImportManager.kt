@@ -6,9 +6,9 @@ import com.example.jianji.core.common.AppPrefs
 import com.example.jianji.data.*
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
+import java.time.format.DateTimeParseException
 
 // ===== 备份 JSON 结构 =====
 // version=4：全量 8 张表（含 isSystem 系统分类 + 回收站软删交易 deletedAt）
@@ -27,7 +27,8 @@ data class TransactionImport(
     val date: String = "",
     val createdAt: String? = null,
     val updatedAt: String? = null,
-    val deletedAt: String? = null
+    val deletedAt: String? = null,
+    val amountCents: Long? = null
 )
 
 data class CategoryImport(
@@ -55,7 +56,8 @@ data class BudgetImport(
     val amount: Double = 0.0,
     val period: String = "MONTHLY",
     val year: Int = 0,
-    val month: Int = 0
+    val month: Int = 0,
+    val amountCents: Long? = null
 )
 
 data class RecurringImport(
@@ -72,7 +74,8 @@ data class RecurringImport(
     val dayOfWeek: Int = 1,
     val nextRunDate: String = "",
     val isActive: Boolean = true,
-    val createdAt: String? = null
+    val createdAt: String? = null,
+    val amountCents: Long? = null
 )
 
 data class TemplateImport(
@@ -83,7 +86,8 @@ data class TemplateImport(
     val type: String = "EXPENSE",
     val description: String = "",
     val sortOrder: Int = 0,
-    val useCount: Int = 0
+    val useCount: Int = 0,
+    val amountCents: Long? = null
 )
 
 data class TagImport(
@@ -117,7 +121,8 @@ data class ImportResult(
     val transactionCount: Int,
     val isFullRestore: Boolean,
     val skippedCount: Int = 0,
-    val categoryCount: Int = 0
+    val categoryCount: Int = 0,
+    val skippedReasons: Map<String, Int> = emptyMap()
 )
 
 class DataImportManager {
@@ -136,23 +141,47 @@ class DataImportManager {
      * - 含回收站：用 getAllIncludingDeletedSnapshot 而非 getAllSnapshot，软删交易一并导出。
      * 旧备份（version<4 无 isSystem / 无 version 仅交易+分类）恢复时仍能兼容（见 importFromJson）。
      */
-    suspend fun generateExportJson(db: JianjiDatabase): String = withContext(Dispatchers.IO) {
-        val transactions = db.transactionDao().getAllIncludingDeletedSnapshot()
-        val categories = db.categoryDao().getAllCategories().first()
-        val accounts = db.accountDao().getAll()
-        val budgets = db.budgetDao().getAll()
-        val recurring = db.recurringTransactionDao().getAll()
-        val templates = db.quickTemplateDao().getAll()
-        val tags = db.tagDao().getAll()
-        val crossRefs = db.tagDao().getAllCrossRefs()
+    suspend fun generateExportJson(db: JianjiDatabase): String =
+        requireNotNull(generateExportJson(db, skipEmpty = false))
 
-        val data = ImportData(
+    internal suspend fun generateExportJson(db: JianjiDatabase, skipEmpty: Boolean): String? =
+        withContext(Dispatchers.IO) {
+            val snapshot = db.withTransaction {
+                LedgerSnapshot(
+                    transactions = db.transactionDao().getAllIncludingDeletedSnapshot(),
+                    categories = db.categoryDao().getAllSnapshot(),
+                    accounts = db.accountDao().getAll(),
+                    budgets = db.budgetDao().getAll(),
+                    recurring = db.recurringTransactionDao().getAll(),
+                    templates = db.quickTemplateDao().getAll(),
+                    tags = db.tagDao().getAll(),
+                    crossRefs = db.tagDao().getAllCrossRefs()
+                )
+            }
+            if (skipEmpty && snapshot.isEmpty()) return@withContext null
+            Gson().toJson(snapshot.toImportData())
+        }
+
+    private data class LedgerSnapshot(
+        val transactions: List<Transaction>,
+        val categories: List<Category>,
+        val accounts: List<Account>,
+        val budgets: List<Budget>,
+        val recurring: List<RecurringTransaction>,
+        val templates: List<QuickTemplate>,
+        val tags: List<Tag>,
+        val crossRefs: List<TransactionTagCrossRef>
+    ) {
+        fun isEmpty(): Boolean = transactions.isEmpty() && categories.isEmpty() && accounts.isEmpty() &&
+            budgets.isEmpty() && recurring.isEmpty() && templates.isEmpty() && tags.isEmpty() && crossRefs.isEmpty()
+
+        fun toImportData(): ImportData = ImportData(
             version = 4,
             transactions = transactions.map { t ->
                 TransactionImport(
                     id = t.id, categoryId = t.categoryId, accountId = t.accountId,
                     toAccountId = t.toAccountId,
-                    amount = t.amountCents / 100.0, type = t.type.name, description = t.description,
+                    amount = t.amountCents / 100.0, amountCents = t.amountCents, type = t.type.name, description = t.description,
                     date = t.date.toString(),
                     createdAt = t.createdAt.toString(), updatedAt = t.updatedAt.toString(),
                     deletedAt = t.deletedAt?.toString()
@@ -170,13 +199,13 @@ class DataImportManager {
             },
             budgets = budgets.map { b ->
                 BudgetImport(
-                    id = b.id, categoryId = b.categoryId, amount = b.amountCents / 100.0,
+                    id = b.id, categoryId = b.categoryId, amount = b.amountCents / 100.0, amountCents = b.amountCents,
                     period = b.period.name, year = b.year, month = b.month
                 )
             },
             recurringTransactions = recurring.map { r ->
                 RecurringImport(
-                    id = r.id, categoryId = r.categoryId, accountId = r.accountId, amount = r.amountCents / 100.0,
+                    id = r.id, categoryId = r.categoryId, accountId = r.accountId, amount = r.amountCents / 100.0, amountCents = r.amountCents,
                     type = r.type.name, description = r.description, frequency = r.frequency.name,
                     interval = r.interval, dayOfMonth = r.dayOfMonth, monthOfYear = r.monthOfYear,
                     dayOfWeek = r.dayOfWeek,
@@ -186,7 +215,7 @@ class DataImportManager {
             },
             quickTemplates = templates.map { t ->
                 TemplateImport(
-                    id = t.id, categoryId = t.categoryId, accountId = t.accountId, amount = t.amountCents / 100.0,
+                    id = t.id, categoryId = t.categoryId, accountId = t.accountId, amount = t.amountCents / 100.0, amountCents = t.amountCents,
                     type = t.type.name, description = t.description, sortOrder = t.sortOrder,
                     useCount = t.useCount
                 )
@@ -198,7 +227,6 @@ class DataImportManager {
                 TransactionTagImport(transactionId = c.transactionId, tagId = c.tagId)
             }
         )
-        Gson().toJson(data)
     }
 
     /**
@@ -219,6 +247,11 @@ class DataImportManager {
      *
      * @return 导入的交易条数、分类数；解析失败或为空返回 0
      */
+    private fun legacyAmountCents(amount: Double): Long {
+        require(amount.isFinite())
+        return Math.round(amount * 100)
+    }
+
     suspend fun importFromJson(
         json: String,
         db: JianjiDatabase,
@@ -235,19 +268,31 @@ class DataImportManager {
         val data = parseJson(plain) ?: return@withContext ImportResult(0, false)
         val txs = data.transactions
         val cats = data.categories
-        if (txs.isEmpty() && cats.isEmpty()) return@withContext ImportResult(0, false)
+        val hasOtherData = listOf(
+            data.accounts, data.budgets, data.recurringTransactions, data.quickTemplates, data.tags
+        ).any { !it.isNullOrEmpty() }
+        if (txs.isEmpty() && cats.isEmpty() && !hasOtherData) return@withContext ImportResult(0, false)
 
         // 判定放宽为 >=2：新增 version=4（含标签与系统分类）后仍须走全量恢复分支，
         // 写死 ==2 会让 v3/v4 备份被当成旧格式，只恢复交易+分类（数据丢失）
         val isFull = (data.version ?: 0) >= 2
         // 无效记录（日期/类型非法）逐条跳过并计数，避免单条坏数据导致整笔导入回滚
-        var skipped = 0
+        val skipped = linkedMapOf<String, Int>()
+        fun recordSkipped(reason: String) {
+            skipped[reason] = (skipped[reason] ?: 0) + 1
+        }
         val validTxs = mutableListOf<Transaction>()
         var restoredCategoryCount = 0
 
         db.withTransaction {
+            val retainedCategories = if (isFull) emptyList() else {
+                val budgetCategoryIds = db.budgetDao().getAll().mapNotNullTo(HashSet()) { it.categoryId }
+                db.categoryDao().getAllSnapshot().filter { it.id in budgetCategoryIds }
+            }
+            if (retainedCategories.isNotEmpty()) {
+                db.openHelper.writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
+            }
             db.transactionDao().deleteAll()
-            db.categoryDao().deleteAll()
             if (isFull) {
                 db.accountDao().deleteAll()
                 db.budgetDao().deleteAll()
@@ -256,6 +301,7 @@ class DataImportManager {
                 // 标签表清空由外键 CASCADE 连带清理 transaction_tags
                 db.tagDao().deleteAll()
             }
+            db.categoryDao().deleteAll()
 
             // 分类（父级优先，保证父->子引用成立）
             // 旧备份（version < 4）未导出 isSystem：转账系统分类会被误当作普通分类导入，
@@ -293,6 +339,9 @@ class DataImportManager {
             } else {
                 categoryEntities
             }
+            val restoredIds = finalCategories.mapTo(HashSet()) { it.id }
+            val preservedCategories = retainedCategories.filter { it.id !in restoredIds }
+            db.categoryDao().insertAll(preservedCategories)
             db.categoryDao().insertAll(finalCategories)
             restoredCategoryCount = finalCategories.size
 
@@ -305,7 +354,7 @@ class DataImportManager {
                     Budget(
                         id = b.id ?: 0,
                         categoryId = b.categoryId,
-                        amountCents = Math.round(b.amount * 100),
+                        amountCents = b.amountCents ?: legacyAmountCents(b.amount),
                         period = if (b.period == "YEARLY") BudgetPeriod.YEARLY else BudgetPeriod.MONTHLY,
                         year = b.year,
                         month = b.month
@@ -321,7 +370,7 @@ class DataImportManager {
                                 id = r.id ?: 0,
                                 categoryId = r.categoryId,
                                 accountId = r.accountId,
-                                amountCents = Math.round(r.amount * 100),
+                                amountCents = r.amountCents ?: legacyAmountCents(r.amount),
                                 type = if (r.type == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE,
                                 description = r.description,
                                 frequency = RecurringFrequency.valueOf(r.frequency),
@@ -334,8 +383,10 @@ class DataImportManager {
                                 createdAt = r.createdAt?.let { LocalDateTime.parse(it) } ?: LocalDateTime.now()
                             )
                         )
+                    } catch (e: DateTimeParseException) {
+                        recordSkipped("周期日期无效")
                     } catch (e: Exception) {
-                        skipped++
+                        recordSkipped("周期设置无效")
                     }
                 }
                 if (validRecurring.isNotEmpty()) db.recurringTransactionDao().insertAll(validRecurring)
@@ -345,7 +396,7 @@ class DataImportManager {
                         id = t.id ?: 0,
                         categoryId = t.categoryId,
                         accountId = t.accountId,
-                        amountCents = Math.round(t.amount * 100),
+                        amountCents = t.amountCents ?: legacyAmountCents(t.amount),
                         type = if (t.type == "INCOME") TransactionType.INCOME else TransactionType.EXPENSE,
                         description = t.description,
                         sortOrder = t.sortOrder,
@@ -358,6 +409,8 @@ class DataImportManager {
                 }.let { if (it.isNotEmpty()) db.tagDao().insertAll(it) }
             }
 
+            val categoryIds = db.categoryDao().getAllSnapshot().mapTo(HashSet()) { it.id }
+            val accountIds = db.accountDao().getAll().mapTo(HashSet()) { it.id }
             // 交易（最后写入，引用分类/账户已就位）；非法记录跳过并计数。
             // deletedAt 一并恢复，回收站软删交易恢复后仍在回收站（P1-7）。
             for (t in txs) {
@@ -367,7 +420,28 @@ class DataImportManager {
                         "INCOME" -> TransactionType.INCOME
                         "TRANSFER" -> TransactionType.TRANSFER
                         "EXPENSE" -> TransactionType.EXPENSE
-                        else -> throw IllegalArgumentException("unknown type: ${t.type}")
+                        else -> {
+                            recordSkipped("交易类型无效")
+                            continue
+                        }
+                    }
+                    if (t.categoryId !in categoryIds) {
+                        recordSkipped("交易分类缺失")
+                        continue
+                    }
+                    val cents = t.amountCents ?: legacyAmountCents(t.amount)
+                    // Compatible with older application backups that retained transactions after an account was removed.
+                    val accountId = t.accountId.takeIf { it in accountIds }
+                    val toAccountId = t.toAccountId.takeIf { it in accountIds }
+                    if (data.version == null) {
+                        Transaction(
+                            categoryId = t.categoryId,
+                            amountCents = cents,
+                            type = type,
+                            date = date,
+                            accountId = accountId,
+                            toAccountId = toAccountId
+                        ).requireValidTransaction(enforceAmountLimit = false)
                     }
                     validTxs.add(
                         Transaction(
@@ -375,7 +449,7 @@ class DataImportManager {
                             categoryId = t.categoryId,
                             accountId = t.accountId,
                             toAccountId = t.toAccountId,
-                            amountCents = Math.round(t.amount * 100),
+                            amountCents = cents,
                             type = type,
                             description = t.description,
                             date = date,
@@ -384,10 +458,13 @@ class DataImportManager {
                             deletedAt = t.deletedAt?.let { LocalDateTime.parse(it) }
                         )
                     )
+                } catch (e: DateTimeParseException) {
+                    recordSkipped("交易日期无效")
                 } catch (e: Exception) {
-                    skipped++
+                    recordSkipped("金额或账户无效")
                 }
             }
+            require(txs.isEmpty() || validTxs.isNotEmpty()) { "备份中的交易均无效，原账本已保留" }
             if (validTxs.isNotEmpty()) db.transactionDao().insertAll(validTxs)
 
             // 交易-标签关联最后写入（外键要求交易与标签均已就位）。
@@ -401,6 +478,6 @@ class DataImportManager {
                 if (refs.isNotEmpty()) db.tagDao().insertCrossRefs(refs)
             }
         }
-        ImportResult(validTxs.size, isFull, skipped, restoredCategoryCount)
+        ImportResult(validTxs.size, isFull, skipped.values.sum(), restoredCategoryCount, skipped.toMap())
     }
 }

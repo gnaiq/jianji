@@ -1,5 +1,7 @@
 package com.example.jianji.ui.components
 
+import com.example.jianji.data.TransactionType
+import java.math.BigDecimal
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -9,7 +11,8 @@ import java.util.Locale
  */
 private val amountFormatLocal = ThreadLocal.withInitial {
     NumberFormat.getNumberInstance(Locale.getDefault()).apply {
-        minimumFractionDigits = 2; maximumFractionDigits = 2
+        minimumFractionDigits = 2
+        maximumFractionDigits = 2
     }
 }
 
@@ -18,3 +21,16 @@ fun formatAmount(amount: Double): String {
     val v = if (amount.isNaN() || amount.isInfinite()) 0.0 else amount
     return amountFormatLocal.get()!!.format(v)
 }
+fun formatCurrency(amount: Double): String =
+    if (amount < 0 && amount.isFinite()) "−¥${formatAmount(-amount)}" else "¥${formatAmount(amount)}"
+
+fun formatTransactionAmount(cents: Long, type: TransactionType): String {
+    val prefix = when (type) {
+        TransactionType.INCOME -> "+¥"
+        TransactionType.EXPENSE -> "−¥"
+        TransactionType.TRANSFER -> "⇄ ¥"
+    }
+    return prefix + amountFormatLocal.get()!!.format(BigDecimal.valueOf(cents, 2))
+}
+
+const val AMOUNT_FONT_FEATURES = "tnum"

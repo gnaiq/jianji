@@ -35,10 +35,13 @@ jobs:
       - name: Decode signing keystore (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
-            echo "KEYSTORE_FILE=release.keystore" >> "$GITHUB_ENV"
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The release signing keystore is required for updates."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          echo "KEYSTORE_FILE=release.keystore" >> "$GITHUB_ENV"
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
 
@@ -95,6 +98,38 @@ jobs:
             exit 1
           fi
           echo "OK: versionName matches tag"
+
+      - name: Verify signing compatibility with the previous release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PREVIOUS_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 \
+            --json tagName,isDraft,isPrerelease \
+            --jq "map(select(.tagName != \"$GITHUB_REF_NAME\" and (.isDraft or .isPrerelease | not))) | .[0].tagName // empty")
+          if [ -z "$PREVIOUS_TAG" ]; then
+            echo "No previous stable release."
+            exit 0
+          fi
+          BASELINE_DIR=$(mktemp -d)
+          gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.apk' --dir "$BASELINE_DIR"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)
+          OLD_APK=$(find "$BASELINE_DIR" -maxdepth 1 -type f -name '*.apk' | head -n 1)
+          NEW_APK=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)
+          signing_certificates() {
+            "$APKSIGNER" verify --print-certs "$1" \
+              | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([^[:space:]]+).*$/\1/p' \
+              | sort -u
+          }
+          OLD_CERTIFICATES=$(signing_certificates "$OLD_APK")
+          NEW_CERTIFICATES=$(signing_certificates "$NEW_APK")
+          if [ -z "$OLD_CERTIFICATES" ] || [ "$OLD_CERTIFICATES" != "$NEW_CERTIFICATES" ]; then
+            echo "::error::The APK signing certificate differs from $PREVIOUS_TAG."
+            exit 1
+          fi
+          echo "APK signing certificate matches $PREVIOUS_TAG."
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

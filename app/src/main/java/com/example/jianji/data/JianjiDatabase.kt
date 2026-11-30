@@ -28,7 +28,7 @@ import com.example.jianji.data.TransactionTagCrossRef
         Tag::class,
         TransactionTagCrossRef::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -315,8 +315,12 @@ abstract class JianjiDatabase : RoomDatabase() {
                     FROM `transactions`
                     """
                 )
+                // DROP TABLE can cascade existing tag links when foreign keys are enabled.
+                db.execSQL("CREATE TEMP TABLE saved_transaction_tags AS SELECT transactionId, tagId FROM transaction_tags")
                 db.execSQL("DROP TABLE `transactions`")
                 db.execSQL("ALTER TABLE `transactions_new` RENAME TO `transactions`")
+                db.execSQL("INSERT OR IGNORE INTO transaction_tags (transactionId, tagId) SELECT transactionId, tagId FROM saved_transaction_tags")
+                db.execSQL("DROP TABLE saved_transaction_tags")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_accountId` ON `transactions` (`accountId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_description` ON `transactions` (`description`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transactions_date` ON `transactions` (`date`)")
@@ -342,40 +346,7 @@ abstract class JianjiDatabase : RoomDatabase() {
                     )
                     """
                 )
-                // 2) 重建表（amount → amount_cents 整数分；舍入误差按 ROUND 处理存量 Double）
-                // ⚠️ 列定义必须与 Room 导出的 9.json 逐字一致，包括**不要**写 SQLite DEFAULT 子句：
-                //    @Entity 里 Kotlin 默认值（如 period=BudgetPeriod.MONTHLY、month=0）Room 不会
-                //    转成 SQL DEFAULT，故 9.json 这些列 defaultValue='undefined'（无默认）。
-                //    迁移 SQL 若写成 `DEFAULT 'MONTHLY'` / `DEFAULT 0`，迁移后表的 defaultValue 与
-                //    9.json 不符 → MigrationTestHelper 报 "didn't properly handle"，且正是 v1.6.30
-                //    升级闪退的同类根因（缺外键子句 + 多 DEFAULT）。此表结构是血泪基线，勿改。
-                // ⚠️ 外键子句必须显式 `ON UPDATE NO ACTION ON DELETE NO ACTION`（与 9.json 逐字一致）。
-                db.execSQL(
-                    """
-                    CREATE TABLE `budgets_new` (
-                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `categoryId` INTEGER,
-                        `amount_cents` INTEGER NOT NULL,
-                        `period` TEXT NOT NULL,
-                        `year` INTEGER NOT NULL,
-                        `month` INTEGER NOT NULL,
-                        FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
-                    )
-                    """
-                )
-                db.execSQL(
-                    """
-                    INSERT INTO `budgets_new` (
-                        id, categoryId, amount_cents, period, year, month
-                    ) SELECT
-                        id, categoryId,
-                        CAST(ROUND(COALESCE(amount, 0) * 100) AS INTEGER),
-                        period, year, month
-                    FROM `budgets`
-                    """
-                )
-                db.execSQL("DROP TABLE `budgets`")
-                db.execSQL("ALTER TABLE `budgets_new` RENAME TO `budgets`")
+                rebuildBudgets(db, "amount_cents", "CAST(ROUND(amount * 100) AS INTEGER)")
                 // 3) 唯一索引（与 @Entity indices 完全一致，否则 schema 校验失败）。
                 // ⚠️ 不要额外建 `index_budgets_categoryId` 单列外键索引：
                 //    该唯一索引已覆盖 categoryId 列首部，Room 据此**不会**单独生成
@@ -385,18 +356,95 @@ abstract class JianjiDatabase : RoomDatabase() {
             }
         }
 
+        private fun rebuildBudgets(db: SupportSQLiteDatabase, targetColumn: String, amountExpression: String) {
+            db.execSQL(
+                """
+                CREATE TABLE `budgets_new` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `categoryId` INTEGER,
+                    `$targetColumn` INTEGER NOT NULL,
+                    `period` TEXT NOT NULL,
+                    `year` INTEGER NOT NULL,
+                    `month` INTEGER NOT NULL,
+                    FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE NO ACTION
+                )
+                """
+            )
+            db.execSQL(
+                """
+                INSERT INTO `budgets_new` (
+                    id, categoryId, $targetColumn, period, year, month
+                ) SELECT
+                    id, categoryId, $amountExpression,
+                    period, year, month
+                FROM `budgets`
+                """
+            )
+            db.execSQL("DROP TABLE `budgets`")
+            db.execSQL("ALTER TABLE `budgets_new` RENAME TO `budgets`")
+        }
+
+        val MIGRATION_8_10 = object : Migration(8, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) = migrateLedgerIndexes(db)
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) = migrateLedgerIndexes(db)
+        }
+
+        private fun migrateLedgerIndexes(db: SupportSQLiteDatabase) {
+            val budgetColumns = db.query("PRAGMA table_info(budgets)").use { cursor ->
+                val names = mutableSetOf<String>()
+                val nameColumn = cursor.getColumnIndexOrThrow("name")
+                while (cursor.moveToNext()) names.add(cursor.getString(nameColumn))
+                names
+            }
+            // Old installs can contain the REAL column or the snake_case column from the old migration.
+            val amountExpression = when {
+                "amountCents" in budgetColumns -> null
+                "amount_cents" in budgetColumns -> "amount_cents"
+                "amount" in budgetColumns -> "CAST(ROUND(amount * 100) AS INTEGER)"
+                else -> error("Unrecognized budgets amount column")
+            }
+            val hasBudgetCategoryForeignKey = db.query("PRAGMA foreign_key_list(budgets)").use { cursor ->
+                val table = cursor.getColumnIndexOrThrow("table")
+                val from = cursor.getColumnIndexOrThrow("from")
+                val to = cursor.getColumnIndexOrThrow("to")
+                val onUpdate = cursor.getColumnIndexOrThrow("on_update")
+                val onDelete = cursor.getColumnIndexOrThrow("on_delete")
+                cursor.moveToFirst() && cursor.getString(table) == "categories" &&
+                    cursor.getString(from) == "categoryId" && cursor.getString(to) == "id" &&
+                    cursor.getString(onUpdate) == "NO ACTION" && cursor.getString(onDelete) == "NO ACTION"
+            }
+            if (amountExpression != null || !hasBudgetCategoryForeignKey) {
+                db.execSQL("""
+                    INSERT INTO categories (id, name, icon, color, type, isDefault, isSystem, sortOrder, parentId)
+                    SELECT DISTINCT b.categoryId, '未分类 #' || b.categoryId, '📁', '#6200EE', 'EXPENSE', 0, 0, 0, 0
+                    FROM budgets b LEFT JOIN categories c ON c.id = b.categoryId
+                    WHERE b.categoryId IS NOT NULL AND c.id IS NULL
+                """)
+                rebuildBudgets(db, "amountCents", amountExpression ?: "amountCents")
+            }
+            db.execSQL("DROP INDEX IF EXISTS `index_budgets_categoryId_year_month_period`")
+            db.execSQL("CREATE INDEX `index_budgets_categoryId_year_month_period` ON `budgets` (`categoryId`, `year`, `month`, `period`)")
+            db.execSQL("DROP INDEX IF EXISTS `index_transactions_categoryId`")
+            db.execSQL("CREATE INDEX `index_transactions_deleted_at_date` ON `transactions` (`deleted_at`, `date`)")
+        }
+
+        internal val migrations = arrayOf(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_10, MIGRATION_9_10
+        )
+
         fun getDatabase(context: Context): JianjiDatabase {
             return INSTANCE ?: synchronized(this) {
+                INSTANCE?.let { return@synchronized it }
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     JianjiDatabase::class.java,
                     "jianji_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
-                    // 版本回退机制：允许 schema 降级时走破坏性迁移，避免回退到旧版
-                    // （如从未来 v1.6.7 DB v7 回退到本版 v1.6.6 DB v6）时因 Room 拒绝降级而闪退。
-                    // 代价是回退会清空 DB，属回退预期内的数据损失，已在 rollback 脚本中说明。
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(*migrations)
                     .build()
                 INSTANCE = instance
                 instance

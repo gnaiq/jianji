@@ -2,7 +2,12 @@ package com.example.jianji.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.style.TextAlign
+import com.example.jianji.ui.components.AMOUNT_FONT_FEATURES
+import com.example.jianji.ui.components.formatCurrency
+import com.example.jianji.ui.components.SummaryCard
+import com.example.jianji.ui.theme.LocalLedgerColors
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,11 +23,11 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.jianji.data.Category
 import com.example.jianji.data.Transaction
@@ -38,29 +43,33 @@ import com.github.mikephil.charting.interfaces.datasets.ILineDataSet
 import com.github.mikephil.charting.formatter.ValueFormatter
 import com.github.mikephil.charting.listener.OnChartValueSelectedListener
 import com.github.mikephil.charting.highlight.Highlight
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.jianji.ui.viewmodel.TransactionViewModel
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
 import java.util.Locale
 
+private typealias OpenCategory = (Long, TransactionType, LocalDateTime, LocalDateTime) -> Unit
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatisticsScreen(
-    transactions: List<Transaction>,
+    transactionVM: TransactionViewModel,
     categories: List<Category>,
+    onOpenCategory: OpenCategory = { _, _, _, _ -> }
 ) {
-    var selectedTab by remember { mutableStateOf(0) }
-    var weekOffset by remember { mutableStateOf(0) }
-    var monthOffset by remember { mutableStateOf(0) }
-    var yearOffset by remember { mutableStateOf(0) }
+    var selectedTab by rememberSaveable { mutableStateOf(1) }
+    var weekOffset by rememberSaveable { mutableStateOf(0) }
+    var monthOffset by rememberSaveable { mutableStateOf(0) }
+    var yearOffset by rememberSaveable { mutableStateOf(0) }
     // 手动选日期作为统计基准日（默认今天），不影响原翻页逻辑
-    var baseDate by remember { mutableStateOf(LocalDate.now()) }
+    var baseDate by rememberSaveable { mutableStateOf(LocalDate.now()) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    val tabs = listOf("周统计", "月统计", "年统计")
+    val tabs = listOf("周", "月", "年")
 
     // category name lookup
     val categoryNames = remember(categories) {
@@ -68,6 +77,7 @@ fun StatisticsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        Text("统计", Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleLarge)
         TabRow(selectedTabIndex = selectedTab) {
             tabs.forEachIndexed { index, title ->
                 Tab(
@@ -80,31 +90,34 @@ fun StatisticsScreen(
 
         when (selectedTab) {
             0 -> WeekStatistics(
-                transactions = transactions,
+                transactionVM = transactionVM,
                 categoryNames = categoryNames,
                 baseDate = baseDate,
                 weekOffset = weekOffset,
                 onPrevWeek = { weekOffset-- },
                 onNextWeek = { if (weekOffset < 0) weekOffset++ else weekOffset = 0 },
-                onPickDate = { showDatePicker = true }
+                onPickDate = { showDatePicker = true },
+                onOpenCategory = onOpenCategory
             )
             1 -> MonthStatistics(
-                transactions = transactions,
+                transactionVM = transactionVM,
                 categoryNames = categoryNames,
                 baseDate = baseDate,
                 monthOffset = monthOffset,
                 onPrevMonth = { monthOffset-- },
                 onNextMonth = { if (monthOffset < 0) monthOffset++ else monthOffset = 0 },
-                onPickDate = { showDatePicker = true }
+                onPickDate = { showDatePicker = true },
+                onOpenCategory = onOpenCategory
             )
             2 -> YearStatistics(
-                transactions = transactions,
+                transactionVM = transactionVM,
                 categoryNames = categoryNames,
                 baseDate = baseDate,
                 yearOffset = yearOffset,
                 onPrevYear = { yearOffset-- },
                 onNextYear = { if (yearOffset < 0) yearOffset++ else yearOffset = 0 },
-                onPickDate = { showDatePicker = true }
+                onPickDate = { showDatePicker = true },
+                onOpenCategory = onOpenCategory
             )
         }
 
@@ -248,7 +261,7 @@ private fun YearPickerDialog(
 }
 
 // 选中数据点后展示的时段费用
-private data class ChartPoint(val label: String, val expense: Float, val income: Float)
+private data class ChartPoint(val label: String, val expense: Double, val income: Double)
 
 // ─── Trend Line Chart (MPAndroidChart) ────────────────────
 
@@ -256,13 +269,17 @@ private data class ChartPoint(val label: String, val expense: Float, val income:
 private fun TrendLineChart(
     title: String,
     labels: List<String>,
-    expense: List<Float>,
-    income: List<Float> = emptyList()
+    expense: List<Double>,
+    income: List<Double> = emptyList(),
+    initiallyExpanded: Boolean = true
 ) {
     if (labels.isEmpty()) return
-    if (expense.none { it > 0f } && income.none { it > 0f }) return
+    if (expense.none { it > 0.0 } && income.none { it > 0.0 }) return
 
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val ledgerColors = LocalLedgerColors.current
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.toArgb()
     val selectedPoint = remember { mutableStateOf<ChartPoint?>(null) }
 
     val valueFormatter = remember {
@@ -310,40 +327,46 @@ private fun TrendLineChart(
                 },
                 update = { chart ->
                     val dataSets = mutableListOf<ILineDataSet>()
-                    if (expense.any { it > 0f }) {
+                    if (expense.any { it > 0.0 }) {
                         val ds = LineDataSet(
-                            expense.mapIndexed { i, v -> Entry(i.toFloat(), v) }, "支出"
+                            expense.mapIndexed { i, v -> Entry(i.toFloat(), v.toFloat()) }, "支出"
                         ).apply {
-                            color = android.graphics.Color.parseColor("#F44336")
-                            setCircleColor(android.graphics.Color.parseColor("#F44336"))
+                            color = ledgerColors.expense.toArgb()
+                            setCircleColor(ledgerColors.expense.toArgb())
                             lineWidth = 2f
                             circleRadius = 3f
                             setDrawCircles(false)
                             setDrawValues(false)
                             setValueTextSize(9f)
-                            setValueTextColor(android.graphics.Color.parseColor("#B71C1C"))
+                            setValueTextColor(ledgerColors.expense.toArgb())
                             setValueFormatter(valueFormatter)
-                            mode = LineDataSet.Mode.CUBIC_BEZIER
+                            mode = LineDataSet.Mode.LINEAR
                         }
                         dataSets.add(ds)
                     }
-                    if (income.any { it > 0f }) {
+                    if (income.any { it > 0.0 }) {
                         val ds = LineDataSet(
-                            income.mapIndexed { i, v -> Entry(i.toFloat(), v) }, "收入"
+                            income.mapIndexed { i, v -> Entry(i.toFloat(), v.toFloat()) }, "收入"
                         ).apply {
-                            color = android.graphics.Color.parseColor("#4CAF50")
-                            setCircleColor(android.graphics.Color.parseColor("#4CAF50"))
+                            color = ledgerColors.income.toArgb()
+                            setCircleColor(ledgerColors.income.toArgb())
                             lineWidth = 2f
                             circleRadius = 3f
                             setDrawCircles(false)
                             setDrawValues(false)
                             setValueTextSize(9f)
-                            setValueTextColor(android.graphics.Color.parseColor("#1B5E20"))
+                            setValueTextColor(ledgerColors.income.toArgb())
                             setValueFormatter(valueFormatter)
-                            mode = LineDataSet.Mode.CUBIC_BEZIER
+                            mode = LineDataSet.Mode.LINEAR
                         }
                         dataSets.add(ds)
                     }
+                    chart.legend.textColor = labelColor
+                    chart.xAxis.textColor = labelColor
+                    chart.axisLeft.textColor = labelColor
+                    chart.axisLeft.gridColor = gridColor
+                    chart.xAxis.axisLineColor = gridColor
+                    chart.axisLeft.axisLineColor = gridColor
                     chart.data = LineData(dataSets)
                     chart.xAxis.valueFormatter = IndexAxisValueFormatter(labels)
                     chart.setOnChartValueSelectedListener(object : OnChartValueSelectedListener {
@@ -352,8 +375,8 @@ private fun TrendLineChart(
                             if (idx in labels.indices) {
                                 selectedPoint.value = ChartPoint(
                                     labels[idx],
-                                    expense.getOrElse(idx) { 0f },
-                                    income.getOrElse(idx) { 0f }
+                                    expense.getOrElse(idx) { 0.0 },
+                                    income.getOrElse(idx) { 0.0 }
                                 )
                             }
                         }
@@ -367,10 +390,10 @@ private fun TrendLineChart(
                 val chartInfo = selectedPoint.value
                 Text(
                     text = if (chartInfo != null) {
-                        if (chartInfo.income > 0f) {
-                            "%s · 支出 ¥%.2f · 收入 ¥%.2f".format(chartInfo.label, chartInfo.expense, chartInfo.income)
+                        if (chartInfo.income > 0.0) {
+                            "${chartInfo.label} · 支出 ${formatCurrency(chartInfo.expense)} · 收入 ${formatCurrency(chartInfo.income)}"
                         } else {
-                            "%s · 支出 ¥%.2f".format(chartInfo.label, chartInfo.expense)
+                            "${chartInfo.label} · 支出 ${formatCurrency(chartInfo.expense)}"
                         }
                     } else {
                         "轻点折线上的数据点，查看该时段费用"
@@ -388,31 +411,30 @@ private fun TrendLineChart(
 
 @Composable
 private fun WeekStatistics(
-    transactions: List<Transaction>,
+    transactionVM: TransactionViewModel,
     categoryNames: Map<Long, String>,
     baseDate: LocalDate,
     weekOffset: Int,
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
-    onPickDate: () -> Unit
+    onPickDate: () -> Unit,
+    onOpenCategory: OpenCategory
 ) {
     val range = getWeekRange(baseDate, weekOffset)
-    val filtered = remember(transactions, range.first, range.second) {
-        transactions.filter { t ->
-            !t.date.isBefore(range.first) && t.date.isBefore(range.second)
-        }
-    }
-    val incomeTotal = filtered.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }
-    val expenseTotal = filtered.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }
+    val entries = transactionVM.collectTransactionsInRangeOrNull(range.first, range.second)
+    val filtered = entries.orEmpty()
+    val incomeTotal = filtered.sumByType(TransactionType.INCOME)
+    val expenseTotal = filtered.sumByType(TransactionType.EXPENSE)
 
     val weekStart = range.first.toLocalDate()
     val weekDays = (0..6).map { weekStart.plusDays(it.toLong()) }
     val weekLabels = weekDays.map { it.format(DateTimeFormatter.ofPattern("M/d")) }
+    val byDay = remember(filtered) { filtered.groupBy { it.date.toLocalDate() } }
     val weekExpense = weekDays.map { d ->
-        filtered.filter { it.date.toLocalDate() == d && it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byDay[d].orEmpty().sumByType(TransactionType.EXPENSE)
     }
     val weekIncome = weekDays.map { d ->
-        filtered.filter { it.date.toLocalDate() == d && it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byDay[d].orEmpty().sumByType(TransactionType.INCOME)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -423,14 +445,17 @@ private fun WeekStatistics(
             allowNext = weekOffset < 0,
             onPickDate = onPickDate
         )
-        TrendLineChart("本周每日趋势", weekLabels, weekExpense, weekIncome)
-        Spacer(modifier = Modifier.height(8.dp))
         StatisticsContent(
             incomeTotal = incomeTotal,
             expenseTotal = expenseTotal,
-            filteredTransactions = filtered,
-            categoryNames = categoryNames
-        )
+            transactions = entries,
+            categoryNames = categoryNames,
+            onSelectCategory = { id, type -> onOpenCategory(id, type, range.first, range.second) }
+        ) {
+            key(range) {
+                TrendLineChart("每日趋势", weekLabels, weekExpense, weekIncome)
+            }
+        }
     }
 }
 
@@ -450,32 +475,31 @@ private fun formatWeekLabel(monday: LocalDate): String {
 
 @Composable
 private fun MonthStatistics(
-    transactions: List<Transaction>,
+    transactionVM: TransactionViewModel,
     categoryNames: Map<Long, String>,
     baseDate: LocalDate,
     monthOffset: Int,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
-    onPickDate: () -> Unit
+    onPickDate: () -> Unit,
+    onOpenCategory: OpenCategory
 ) {
     val range = getMonthRange(baseDate, monthOffset)
-    val filtered = remember(transactions, range.first, range.second) {
-        transactions.filter { t ->
-            !t.date.isBefore(range.first) && t.date.isBefore(range.second)
-        }
-    }
-    val incomeTotal = filtered.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }
-    val expenseTotal = filtered.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }
+    val entries = transactionVM.collectTransactionsInRangeOrNull(range.first, range.second)
+    val filtered = entries.orEmpty()
+    val incomeTotal = filtered.sumByType(TransactionType.INCOME)
+    val expenseTotal = filtered.sumByType(TransactionType.EXPENSE)
 
     val monthStart = range.first.toLocalDate()
     val daysInMonth = monthStart.lengthOfMonth()
     val monthDays = (1..daysInMonth).map { monthStart.withDayOfMonth(it) }
-    val monthLabels = monthDays.map { it.dayOfMonth.toString() }
+    val monthLabels = monthDays.map { it.format(DateTimeFormatter.ofPattern("M/d")) }
+    val byDay = remember(filtered) { filtered.groupBy { it.date.toLocalDate() } }
     val monthExpense = monthDays.map { d ->
-        filtered.filter { it.date.toLocalDate() == d && it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byDay[d].orEmpty().sumByType(TransactionType.EXPENSE)
     }
     val monthIncome = monthDays.map { d ->
-        filtered.filter { it.date.toLocalDate() == d && it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byDay[d].orEmpty().sumByType(TransactionType.INCOME)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -486,14 +510,17 @@ private fun MonthStatistics(
             allowNext = monthOffset < 0,
             onPickDate = onPickDate
         )
-        TrendLineChart("本月每日趋势（日）", monthLabels, monthExpense, monthIncome)
-        Spacer(modifier = Modifier.height(8.dp))
         StatisticsContent(
             incomeTotal = incomeTotal,
             expenseTotal = expenseTotal,
-            filteredTransactions = filtered,
-            categoryNames = categoryNames
-        )
+            transactions = entries,
+            categoryNames = categoryNames,
+            onSelectCategory = { id, type -> onOpenCategory(id, type, range.first, range.second) }
+        ) {
+            key(range) {
+                TrendLineChart("每日趋势", monthLabels, monthExpense, monthIncome)
+            }
+        }
     }
 }
 
@@ -506,37 +533,40 @@ private fun getMonthRange(base: LocalDate, monthOffset: Int): Pair<LocalDateTime
 
 @Composable
 private fun YearStatistics(
-    transactions: List<Transaction>,
+    transactionVM: TransactionViewModel,
     categoryNames: Map<Long, String>,
     baseDate: LocalDate,
     yearOffset: Int,
     onPrevYear: () -> Unit,
     onNextYear: () -> Unit,
-    onPickDate: () -> Unit
+    onPickDate: () -> Unit,
+    onOpenCategory: OpenCategory
 ) {
     val range = getYearRange(baseDate, yearOffset)
-    val filtered = remember(transactions, range.first, range.second) {
-        transactions.filter { t ->
-            !t.date.isBefore(range.first) && t.date.isBefore(range.second)
-        }
-    }
-    val incomeTotal = filtered.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }
-    val expenseTotal = filtered.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }
+    val entries = transactionVM.collectTransactionsInRangeOrNull(range.first, range.second)
+    val filtered = entries.orEmpty()
+    val incomeTotal = filtered.sumByType(TransactionType.INCOME)
+    val expenseTotal = filtered.sumByType(TransactionType.EXPENSE)
 
     val year = range.first.year
-    val yearTxs = transactions.filter { it.date.year == year }
+    val byMonth = remember(filtered) { filtered.groupBy { it.date.monthValue } }
     val monthLabels = (1..12).map { "${it}月" }
     val monthExpense = (1..12).map { m ->
-        yearTxs.filter { it.date.monthValue == m && it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byMonth[m].orEmpty().sumByType(TransactionType.EXPENSE)
     }
     val monthIncome = (1..12).map { m ->
-        yearTxs.filter { it.date.monthValue == m && it.type == TransactionType.INCOME }.sumOf { it.amountCents / 100.0 }.toFloat()
+        byMonth[m].orEmpty().sumByType(TransactionType.INCOME)
     }
     val years = ((year - 4)..year).toList()
     val fiveYearLabels = years.map { "$it" }
-    val fiveYearExpense = years.map { y ->
-        transactions.filter { it.date.year == y && it.type == TransactionType.EXPENSE }.sumOf { it.amountCents / 100.0 }.toFloat()
+    val annualExpenses = key(year) {
+        val expenses = remember(transactionVM, year) {
+            transactionVM.observeAnnualExpenses(range.first.minusYears(4), range.second)
+        }
+        expenses.collectAsStateWithLifecycle(initialValue = emptyList()).value
     }
+    val annualByYear = remember(annualExpenses) { annualExpenses.associate { it.year to it.expenseCents } }
+    val fiveYearExpense = years.map { (annualByYear[it] ?: 0L) / 100.0 }
 
     Column(modifier = Modifier.fillMaxSize()) {
         PeriodNavigator(
@@ -546,16 +576,18 @@ private fun YearStatistics(
             allowNext = yearOffset < 0,
             onPickDate = onPickDate
         )
-        TrendLineChart("本年各月趋势（月）", monthLabels, monthExpense, monthIncome)
-        Spacer(modifier = Modifier.height(8.dp))
-        TrendLineChart("近五年年度趋势（年）", fiveYearLabels, fiveYearExpense)
-        Spacer(modifier = Modifier.height(8.dp))
         StatisticsContent(
             incomeTotal = incomeTotal,
             expenseTotal = expenseTotal,
-            filteredTransactions = filtered,
-            categoryNames = categoryNames
-        )
+            transactions = entries,
+            categoryNames = categoryNames,
+            onSelectCategory = { id, type -> onOpenCategory(id, type, range.first, range.second) }
+        ) {
+            key(range) {
+                TrendLineChart("月度趋势", monthLabels, monthExpense, monthIncome)
+                TrendLineChart("近五年支出", fiveYearLabels, fiveYearExpense, initiallyExpanded = false)
+            }
+        }
     }
 }
 
@@ -608,212 +640,104 @@ private fun PeriodNavigator(
 private fun StatisticsContent(
     incomeTotal: Double,
     expenseTotal: Double,
-    filteredTransactions: List<Transaction>,
-    categoryNames: Map<Long, String>
+    transactions: List<Transaction>?,
+    categoryNames: Map<Long, String>,
+    onSelectCategory: (Long, TransactionType) -> Unit,
+    trend: @Composable () -> Unit
 ) {
-    val balance = incomeTotal - expenseTotal
-    val scrollState = rememberScrollState()
+    if (transactions == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val hasCashFlow = transactions.any { it.type != TransactionType.TRANSFER }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(16.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 收支概览卡片
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                Text("收支概览", style = MaterialTheme.typography.titleSmall)
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    AmountBlock("收入", incomeTotal, Color(0xFF4CAF50))
-                    AmountBlock("支出", expenseTotal, Color(0xFFF44336))
-                    AmountBlock("结余", balance, if (balance >= 0) Color(0xFF2196F3) else Color(0xFFF44336))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 分类统计
-        if (filteredTransactions.isNotEmpty()) {
-            Text(
-                "分类统计",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            // 按类别汇总支出
-            val expenseByCategory = filteredTransactions
-                .filter { it.type == TransactionType.EXPENSE }
-                .groupBy { it.categoryId }
-                .mapValues { (_, list) -> list.sumOf { it.amountCents / 100.0 } }
-                .entries
-                .sortedByDescending { it.value }
-
-            if (expenseByCategory.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("支出明细", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        expenseByCategory.forEach { (catId, total) ->
-                            val name = categoryNames[catId] ?: "未知"
-                            val pct = if (expenseTotal > 0) total / expenseTotal * 100 else 0.0
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(name)
-                                Text(
-                                    "¥ %.2f  (%.1f%%)".format(total, pct),
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 按类别汇总收入
-            val incomeByCategory = filteredTransactions
-                .filter { it.type == TransactionType.INCOME }
-                .groupBy { it.categoryId }
-                .mapValues { (_, list) -> list.sumOf { it.amountCents / 100.0 } }
-                .entries
-                .sortedByDescending { it.value }
-
-            if (incomeByCategory.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("收入明细", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        incomeByCategory.forEach { (catId, total) ->
-                            val name = categoryNames[catId] ?: "未知"
-                            val pct = if (incomeTotal > 0) total / incomeTotal * 100 else 0.0
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(name)
-                                Text(
-                                    "¥ %.2f  (%.1f%%)".format(total, pct),
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 每日趋势
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                "每日趋势",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            val dailyExpense = filteredTransactions
-                .filter { it.type == TransactionType.EXPENSE }
-                .groupBy { it.date.toLocalDate() }
-                .mapValues { (_, list) -> list.sumOf { it.amountCents / 100.0 } }
-                .entries
-                .sortedBy { it.key }
-
-            val dailyIncome = filteredTransactions
-                .filter { it.type == TransactionType.INCOME }
-                .groupBy { it.date.toLocalDate() }
-                .mapValues { (_, list) -> list.sumOf { it.amountCents / 100.0 } }
-                .entries
-                .sortedBy { it.key }
-
-            if (dailyExpense.isNotEmpty() || dailyIncome.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        val allDates = (dailyExpense.map { it.key } + dailyIncome.map { it.key })
-                            .distinct()
-                            .sorted()
-                            .takeLast(14) // show last 14 days at most
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("日期", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                            Text("收入", style = MaterialTheme.typography.labelSmall, color = Color(0xFF4CAF50), modifier = Modifier.weight(1f))
-                            Text("支出", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF44336), modifier = Modifier.weight(1f))
-                            Text("净额", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(0.7f))
-                        }
-                        allDates.forEach { date ->
-                            val exp = dailyExpense.firstOrNull { it.key == date }?.value ?: 0.0
-                            val inc = dailyIncome.firstOrNull { it.key == date }?.value ?: 0.0
-                            val rowColor = if (inc - exp >= 0) Color(0xFF4CAF50) else Color(0xFFF44336)
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    "${date.monthValue}/${date.dayOfMonth}",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "+¥ %.2f".format(inc),
-                                    color = Color(0xFF4CAF50),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "-¥ %.2f".format(exp),
-                                    color = Color(0xFFF44336),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "%.2f".format(inc - exp),
-                                    color = rowColor,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(0.7f)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+        SummaryCard(expenseTotal, incomeTotal, title = "本期支出")
+        trend()
+        if (hasCashFlow) {
+            Text("分类排行", style = MaterialTheme.typography.titleMedium)
+            CategoryRanking(transactions, categoryNames, TransactionType.EXPENSE, "支出", onSelectCategory)
+            CategoryRanking(transactions, categoryNames, TransactionType.INCOME, "收入", onSelectCategory)
+            DailyBreakdown(transactions)
         } else {
-            Spacer(modifier = Modifier.height(32.dp))
-            Text(
-                "暂无数据",
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("本期暂无收支记录", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                Text("该时段有收支记录后可查看趋势和分类排行", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
         }
-
-        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun AmountBlock(label: String, amount: Double, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            "¥ %.2f".format(amount),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = color
-        )
+private fun CategoryRanking(
+    transactions: List<Transaction>,
+    categoryNames: Map<Long, String>,
+    type: TransactionType,
+    title: String,
+    onSelect: (Long, TransactionType) -> Unit
+) {
+    val ranking = remember(transactions, type) {
+        transactions.filter { it.type == type }.groupBy { it.categoryId }
+            .mapValues { (_, entries) -> entries.sumOf { it.amountCents } }
+            .entries.sortedByDescending { it.value }
+    }
+    if (ranking.isEmpty()) return
+    val total = ranking.sumOf { it.value }.toDouble()
+    var showAll by remember { mutableStateOf(false) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            val rows = if (showAll) ranking else ranking.take(5)
+            rows.forEach { (categoryId, cents) ->
+                val share = if (total > 0) (cents / total).coerceIn(0.0, 1.0) else 0.0
+                Column(
+                    Modifier.fillMaxWidth().clickable { onSelect(categoryId, type) }.padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(categoryNames[categoryId] ?: "未分类", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "${formatCurrency(cents / 100.0)} · ${"%.1f".format(share * 100)}%",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = AMOUNT_FONT_FEATURES),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LinearProgressIndicator(progress = { share.toFloat() }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            if (ranking.size > 5) {
+                TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "收起" else "查看全部") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyBreakdown(transactions: List<Transaction>) {
+    var expanded by remember { mutableStateOf(false) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起每日明细" else "查看每日明细") }
+            if (expanded) {
+                val days = remember(transactions) {
+                    transactions.filter { it.type != TransactionType.TRANSFER }
+                        .groupBy { it.date.toLocalDate() }.toSortedMap().entries.toList().takeLast(14)
+                }
+                days.forEach { (date, entries) ->
+                    val income = entries.sumByType(TransactionType.INCOME)
+                    val expense = entries.sumByType(TransactionType.EXPENSE)
+                    HorizontalDivider()
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        Text(date.format(DateTimeFormatter.ofPattern("M月d日")), style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "收入 ${formatCurrency(income)} · 支出 ${formatCurrency(expense)} · 净额 ${formatCurrency(income - expense)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = AMOUNT_FONT_FEATURES)
+                        )
+                    }
+                }
+            }
+        }
     }
 }

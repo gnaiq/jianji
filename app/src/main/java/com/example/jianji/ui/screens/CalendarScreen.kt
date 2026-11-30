@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -19,32 +18,36 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.jianji.data.Category
-import com.example.jianji.data.Transaction
+import com.example.jianji.data.Account
+import com.example.jianji.data.Tag
+import com.example.jianji.ui.components.TransactionItemCard
+import com.example.jianji.ui.theme.LocalLedgerColors
 import com.example.jianji.data.TransactionType
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import com.example.jianji.ui.viewmodel.TransactionViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(
-    transactions: List<Transaction> = emptyList(),
+    transactionVM: TransactionViewModel,
     categories: List<Category> = emptyList(),
+    accounts: List<Account> = emptyList(),
+    transactionTagMap: Map<Long, List<Tag>> = emptyMap(),
     onBack: () -> Unit = {}
 ) {
     var month by remember { mutableStateOf(YearMonth.now()) }
+    val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
-    val txByDay = remember(transactions, month) {
-        transactions
-            .filter { it.date.toLocalDate().year == month.year && it.date.toLocalDate().month == month.month }
-            .groupBy { it.date.toLocalDate() }
-    }
+    val transactions = transactionVM.collectTransactionsInRange(
+        month.atDay(1).atStartOfDay(), month.plusMonths(1).atDay(1).atStartOfDay()
+    )
+    val txByDay = remember(transactions) { transactions.groupBy { it.date.toLocalDate() } }
     var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
     val sheetState = rememberModalBottomSheetState()
 
@@ -110,11 +113,11 @@ fun CalendarScreen(
                         if (dayTx.isNotEmpty()) {
                             if (expense > 0) Text(
                                 "-%.0f".format(expense), style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error
+                                color = LocalLedgerColors.current.expense
                             )
                             if (income > 0) Text(
                                 "+%.0f".format(income), style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF2E7D32)
+                                color = LocalLedgerColors.current.income
                             )
                         }
                     }
@@ -140,27 +143,14 @@ fun CalendarScreen(
                     Text("当日无交易", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                 } else {
                     dayTx.forEach { tx ->
-                        val cat = categoryMap[tx.categoryId]
-                        val isExpense = tx.type == TransactionType.EXPENSE
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(cat?.icon ?: "💰", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(cat?.name ?: "未分类", style = MaterialTheme.typography.bodyMedium)
-                                if (tx.description.isNotBlank())
-                                    Text(tx.description, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                            }
-                            Text(
-                                (if (isExpense) "-¥" else "+¥") + String.format("%.2f", tx.amountCents / 100.0),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isExpense) MaterialTheme.colorScheme.error else Color(0xFF2E7D32)
-                            )
-                        }
+                        TransactionItemCard(
+                            transaction = tx,
+                            category = categoryMap[tx.categoryId],
+                            accountName = accountMap[tx.accountId]?.name,
+                            toAccountName = accountMap[tx.toAccountId]?.name,
+                            tags = transactionTagMap[tx.id].orEmpty()
+                        )
+                        HorizontalDivider()
                     }
                 }
                 Spacer(Modifier.height(16.dp))

@@ -1,5 +1,9 @@
 package com.example.jianji.ui.screens.settings
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import kotlinx.coroutines.CancellationException
+import com.example.jianji.core.common.MoneyExpression
 import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -37,70 +41,96 @@ import java.time.format.DateTimeFormatter
 
 // ======== Budget Dialog ========
 @Composable
-fun BudgetSettingsDialog(budgetVM: BudgetViewModel?, onDismiss: () -> Unit) {
-    val year = YearMonth.now().year
-    val month = YearMonth.now().monthValue
-    // 回显当前月度预算：保存完整 Budget 实体以支持删除（需 id）
-    var currentBudgetEntity by remember { mutableStateOf<Budget?>(null) }
-    val currentBudget = currentBudgetEntity?.amountCents?.toDouble()?.div(100.0) ?: 0.0
-    LaunchedEffect(budgetVM) {
-        budgetVM?.let { vm ->
-            val ym = YearMonth.of(year, month)
-            // 通过 Repository 直接读取完整 Budget 实体
-            val budget = vm.getMonthlyBudgetEntity(ym)
-            currentBudgetEntity = budget
+fun BudgetSettingsDialog(
+    budgetVM: BudgetViewModel?,
+    month: YearMonth = YearMonth.now(),
+    onDismiss: () -> Unit
+) {
+    var currentBudget by remember(month) { mutableStateOf<Budget?>(null) }
+    var budgetAmount by remember(month) { mutableStateOf("") }
+    var ready by remember(month) { mutableStateOf(false) }
+    var saving by remember(month) { mutableStateOf(false) }
+    var error by remember(month) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(budgetVM, month) {
+        try {
+            currentBudget = budgetVM?.getMonthlyBudgetEntity(month)
+            budgetAmount = currentBudget?.amountCents?.let(MoneyExpression::formatCents).orEmpty()
+            ready = budgetVM != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "读取预算失败，请重新打开"
         }
     }
-    var budgetAmount by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(currentBudget) {
-        if (currentBudget > 0 && budgetAmount.isEmpty()) budgetAmount = "%.2f".format(currentBudget)
+
+    fun writeBudget(operation: suspend () -> Unit) {
+        if (!ready || saving) return
+        saving = true
+        error = null
+        scope.launch {
+            try {
+                operation()
+                onDismiss()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "保存预算设置失败，请重试"
+            } finally {
+                saving = false
+            }
+        }
     }
 
+    val amountCents = budgetAmount.toBigDecimalOrNull()?.let { amount ->
+        runCatching { amount.movePointRight(2).longValueExact() }.getOrNull()?.takeIf { it > 0L }
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("预算设置") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("设定 ${year}年${month}月 月度预算（当前：¥${"%.2f".format(currentBudget)}）", style = MaterialTheme.typography.bodyMedium)
+                Text("${month.year}年${month.monthValue}月")
                 OutlinedTextField(
                     value = budgetAmount,
-                    onValueChange = { if (it.isEmpty() || it.matches(Regex("^\\d*\\.?\\d{0,2}$"))) budgetAmount = it },
+                    onValueChange = { if (it.length <= 21 && it.matches(Regex("[0-9]*[.]?[0-9]{0,2}"))) budgetAmount = it },
                     label = { Text("预算金额") },
+                    isError = budgetAmount.isNotEmpty() && amountCents == null,
+                    supportingText = if (budgetAmount.isNotEmpty() && amountCents == null) {
+                        { Text("请输入有效的正数金额") }
+                    } else null,
+                    enabled = ready && !saving,
                     modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true
                 )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    if (currentBudgetEntity != null) {
-                        TextButton(
-                            onClick = {
-                                scope.launch {
-                                    budgetVM?.deleteBudget(currentBudgetEntity!!)
-                                }
-                                onDismiss()
-                            },
-                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) { Text("删除预算") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onDismiss) { Text("取消") }
-                        Button(onClick = {
-                            val amt = budgetAmount.toDoubleOrNull() ?: return@Button
-                            scope.launch {
-                                budgetVM?.setBudget(Budget(
-                                    amountCents = Math.round(amt * 100), period = BudgetPeriod.MONTHLY,
-                                    year = year, month = month
-                                ))
-                            }
-                            onDismiss()
-                        }) { Text("保存") }
+            Button(
+                enabled = ready && !saving && amountCents != null,
+                onClick = {
+                    val cents = amountCents ?: return@Button
+                    writeBudget {
+                        requireNotNull(budgetVM).setBudget(
+                            Budget(amountCents = cents, period = BudgetPeriod.MONTHLY, year = month.year, month = month.monthValue)
+                        )
                     }
                 }
-            },
-            dismissButton = {}
+            ) { Text(if (saving) "正在保存…" else "保存") }
+        },
+        dismissButton = {
+            Row {
+                currentBudget?.let { budget ->
+                    TextButton(enabled = !saving, onClick = {
+                        writeBudget { requireNotNull(budgetVM).deleteBudget(budget) }
+                    }) { Text("删除预算", color = MaterialTheme.colorScheme.error) }
+                }
+                TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+            }
+        }
     )
 }
 

@@ -30,11 +30,12 @@ val appModule = module {
     single { AccountRepository(get()) }
     single { BudgetRepository(get()) }
     single { RecurringTransactionRepository(get()) }
+    single { RecurringTransactionProcessor(get()) }
     single { QuickTemplateRepository(get()) }
     single { TagRepository(get()) }
 
     // ViewModels - 按领域拆分
-    viewModel { TransactionViewModel(androidApplication(), get(), get(), get(), get(), get()) }
+    viewModel { TransactionViewModel(androidApplication(), get(), get(), get(), get()) }
     viewModel { CategoryViewModel(get()) }
     viewModel { AccountViewModel(get(), get()) }
     viewModel { BudgetViewModel(get(), get()) }

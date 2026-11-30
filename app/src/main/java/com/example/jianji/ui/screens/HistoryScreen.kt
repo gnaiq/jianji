@@ -1,9 +1,17 @@
 package com.example.jianji.ui.screens
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Close
+import com.example.jianji.ui.components.formatCurrency
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.paging.LoadState
+import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
+import com.example.jianji.ui.viewmodel.TransactionViewModel
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,26 +30,24 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /**
- * 历史交易：列出全部交易（按日期分组、可搜索/筛选），点击进入查看/修改，
- * 滑动删除。复用 HomeScreen 的 SwipeToDeleteItem 与现有编辑弹窗，保持行为一致。
- *
- * §1 P1 搜索过滤增强：在原有「描述/分类名」文本搜索基础上，新增
- * 类型 / 账户 / 金额区间 / 日期区间 多维筛选（复用已加载全量交易，内存过滤）。
+ * 分页展示按日期分组的交易，支持搜索、筛选、编辑和移入回收站。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
-    transactions: List<Transaction> = emptyList(),
+    transactionVM: TransactionViewModel,
     categories: List<Category> = emptyList(),
     accounts: List<Account> = emptyList(),
     tags: List<Tag> = emptyList(),
-    transactionTagMap: Map<Long, List<Tag>> = emptyMap(),
     onTransactionClick: (Transaction) -> Unit = {},
     onDeleteTransaction: (Transaction) -> Unit = {},
-    onOpenRecycle: () -> Unit = {}
+    onOpenRecycle: () -> Unit = {},
+    initialFilters: SearchFilters = SearchFilters(),
+    onAddTransaction: () -> Unit = {},
+    transactionTagMap: Map<Long, List<Tag>> = emptyMap()
 ) {
     var query by remember { mutableStateOf("") }
-    var filters by remember { mutableStateOf(SearchFilters()) }
+    var filters by remember(initialFilters) { mutableStateOf(initialFilters) }
     var showFilters by remember { mutableStateOf(false) }
     var showStartPicker by remember { mutableStateOf(false) }
     var showEndPicker by remember { mutableStateOf(false) }
@@ -51,15 +57,25 @@ fun HistoryScreen(
 
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
-    val effectiveFilters = remember(filters, query) { filters.copy(text = query) }
-    val filtered = remember(transactions, query, filters, categoryMap, transactionTagMap) {
-        // 分类多选在 applySearchFilters 内处理；标签多选在此做内存交集（OR 语义）
-        val base = transactions.applySearchFilters(effectiveFilters, categoryMap)
-        if (filters.selectedTags.isEmpty()) base
-        else base.filter { tx -> transactionTagMap[tx.id]?.any { it.id in filters.selectedTags } == true }
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) delay(250)
+        debouncedQuery = query
+    }
+    val effectiveFilters = filters.copy(text = debouncedQuery)
+    val pages = remember(transactionVM, effectiveFilters) { transactionVM.pageHistory(effectiveFilters) }
+    val transactions = pages.collectAsLazyPagingItems()
+    val listState = rememberLazyListState()
+    LaunchedEffect(effectiveFilters) { listState.scrollToItem(0) }
+
+    fun clearFilters() {
+        filters = SearchFilters()
+        minAmountText = ""
+        maxAmountText = ""
     }
 
     Column(Modifier.fillMaxSize()) {
+        Text("历史", Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -81,27 +97,69 @@ fun HistoryScreen(
                 onClick = { showFilters = !showFilters },
                 label = { Text(if (showFilters) "收起筛选" else "筛选") }
             )
-            if (!effectiveFilters.isEmpty) {
-                Text(
-                    "${filtered.size} 条",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    filters = SearchFilters()
-                    minAmountText = ""
-                    maxAmountText = ""
-                }) { Text("清除") }
+            if (!effectiveFilters.isEmpty && transactions.loadState.refresh is LoadState.NotLoading) {
+                Text("${transactions.itemCount} 条", style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.weight(1f))
-            // 回收站入口：常驻可见（不再被筛选条件隐藏），点击进入回收站恢复数据
+            if (!filters.isEmpty) TextButton(onClick = ::clearFilters) { Text("清除筛选") }
             IconButton(onClick = onOpenRecycle) { Icon(Icons.Default.DeleteSweep, "回收站") }
+        }
+
+        if (!filters.isEmpty) {
+            val dateFormat = DateTimeFormatter.ofPattern("M月d日")
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (filters.startDate != null || filters.endDate != null) {
+                    val start = filters.startDate?.format(dateFormat)
+                    val end = filters.endDate?.minusDays(1)?.format(dateFormat)
+                    val label = when {
+                        start == null -> "截至 $end"
+                        end == null -> "$start 起"
+                        else -> "$start – $end"
+                    }
+                    ActiveHistoryFilter(label) { filters = filters.copy(startDate = null, endDate = null) }
+                }
+                filters.type?.let { type ->
+                    val label = when (type) {
+                        TransactionType.INCOME -> "收入"
+                        TransactionType.EXPENSE -> "支出"
+                        TransactionType.TRANSFER -> "转账"
+                    }
+                    ActiveHistoryFilter(label) { filters = filters.copy(type = null) }
+                }
+                filters.accountId?.let { id ->
+                    ActiveHistoryFilter(accountMap[id]?.name ?: "账户") { filters = filters.copy(accountId = null) }
+                }
+                filters.selectedCategories.forEach { id ->
+                    ActiveHistoryFilter(categoryMap[id]?.name ?: "分类") {
+                        filters = filters.copy(selectedCategories = filters.selectedCategories - id)
+                    }
+                }
+                filters.selectedTags.forEach { id ->
+                    ActiveHistoryFilter(tags.firstOrNull { it.id == id }?.name ?: "标签") {
+                        filters = filters.copy(selectedTags = filters.selectedTags - id)
+                    }
+                }
+                filters.minAmount?.let { amount ->
+                    ActiveHistoryFilter("至少 ${formatCurrency(amount)}") {
+                        minAmountText = ""
+                        filters = filters.copy(minAmount = null)
+                    }
+                }
+                filters.maxAmount?.let { amount ->
+                    ActiveHistoryFilter("至多 ${formatCurrency(amount)}") {
+                        maxAmountText = ""
+                        filters = filters.copy(maxAmount = null)
+                    }
+                }
+            }
         }
 
         if (showFilters) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // 类型
@@ -245,46 +303,61 @@ fun HistoryScreen(
             }
         }
 
-        if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (effectiveFilters.isEmpty) "还没有任何交易记录" else "无匹配交易",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
+        if (transactions.itemCount == 0) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when (transactions.loadState.refresh) {
+                    is LoadState.Loading -> CircularProgressIndicator()
+                    is LoadState.Error -> TextButton(onClick = transactions::retry) { Text("读取失败，重试") }
+                    is LoadState.NotLoading -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val isEmptyLedger = effectiveFilters.isEmpty && query.isBlank()
+                        Text(if (isEmptyLedger) "还没有任何交易记录" else "无匹配交易")
+                        TextButton(onClick = {
+                            if (isEmptyLedger) onAddTransaction() else {
+                                query = ""
+                                clearFilters()
+                            }
+                        }) { Text(if (isEmptyLedger) "记第一笔" else "清除条件") }
+                    }
+                }
             }
         } else {
+            val dateFormat = remember { DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE") }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(16.dp)
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 96.dp)
             ) {
-                items(rows(filtered), key = {
-                    when (it) {
-                        is LocalDate -> "h_$it"
-                        is Transaction -> it.id
-                        else -> it.hashCode()
-                    }
-                }) { row ->
-                    when (row) {
-                        is LocalDate -> {
-                            Text(
-                                row.format(DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE")),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                            )
-                        }
-                        is Transaction -> {
+                items(transactions.itemCount, key = transactions.itemKey { it.id }) { index ->
+                    val transaction = transactions[index]
+                    if (transaction == null) {
+                        Spacer(Modifier.height(72.dp))
+                    } else {
+                        val day = transaction.date.toLocalDate()
+                        val previousDay = if (index > 0) transactions.peek(index - 1)?.date?.toLocalDate() else null
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (day != previousDay) {
+                                Text(
+                                    day.format(dateFormat),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                )
+                            }
                             SwipeToDeleteItem(
-                                transaction = row,
-                                category = categoryMap[row.categoryId],
-                                accountName = row.accountId?.let { accountMap[it]?.name },
-                                onClick = { onTransactionClick(row) },
-                                onDelete = { onDeleteTransaction(row) }
+                                transaction = transaction,
+                                category = categoryMap[transaction.categoryId],
+                                accountName = transaction.accountId?.let { accountMap[it]?.name },
+                                toAccountName = transaction.toAccountId?.let { accountMap[it]?.name },
+                                tags = transactionTagMap[transaction.id].orEmpty(),
+                                onClick = { onTransactionClick(transaction) },
+                                onDelete = { onDeleteTransaction(transaction) }
                             )
                         }
                     }
+                }
+                if (transactions.loadState.append is LoadState.Error) {
+                    item { TextButton(onClick = transactions::retry) { Text("读取失败，重试") } }
                 }
             }
         }
@@ -333,19 +406,14 @@ fun HistoryScreen(
     }
 }
 
-/**
- * 按日期分组：相邻同日期只显示一次日期头。抽离为顶层函数便于复用与测试。
- */
-private fun rows(list: List<Transaction>): List<Any> {
-    val result = mutableListOf<Any>()
-    var lastDate: LocalDate? = null
-    for (tx in list) {
-        val d = tx.date.toLocalDate()
-        if (d != lastDate) {
-            result.add(d)
-            lastDate = d
-        }
-        result.add(tx)
-    }
-    return result
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActiveHistoryFilter(label: String, onRemove: () -> Unit) {
+    InputChip(
+        selected = true,
+        onClick = onRemove,
+        label = { Text(label) },
+        trailingIcon = { Icon(Icons.Default.Close, "移除 $label", Modifier.size(16.dp)) }
+    )
 }

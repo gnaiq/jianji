@@ -37,6 +37,9 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY type ASC, sortOrder ASC, name ASC")
     fun getAllCategories(): Flow<List<Category>>
 
+    @Query("SELECT * FROM categories ORDER BY type ASC, sortOrder ASC, name ASC")
+    suspend fun getAllSnapshot(): List<Category>
+
     @Query("SELECT * FROM categories WHERE isDefault = 1")
     suspend fun getDefaultCategories(): List<Category>
 

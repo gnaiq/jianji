@@ -23,6 +23,9 @@ class TagViewModel(
                 .mapValues { it.value.filterNotNull() }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    suspend fun getTransactionTagIds(transactionId: Long): List<Long> =
+        tagRepo.getTagIdsForTransaction(transactionId)
+
     fun addTag(name: String, color: String, icon: String) {
         viewModelScope.launch { tagRepo.insert(Tag(name = name, color = color, icon = icon)) }
     }

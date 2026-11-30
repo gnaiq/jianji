@@ -1,10 +1,12 @@
 package com.example.jianji.core.common
 
 import com.example.jianji.data.RecurringFrequency
+import com.example.jianji.data.RecurringTransaction
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
+import java.time.temporal.TemporalAdjusters
 import kotlin.math.min
 
 /**
@@ -40,7 +42,7 @@ fun computeRecurringNextRun(
             // 月末天数保护：29~31 号在非满月月份钳制为该月最后一天，不再硬截断到 28
             val dom = min(dayOfMonth.coerceIn(1, 31), ym.lengthOfMonth())
             val candidate = ym.atDay(dom).atStartOfDay()
-            if (candidate.isBefore(now)) candidate.plusMonths(iv.toLong()) else candidate
+            if (candidate.isBefore(now)) monthlyOccurrence(ym.plusMonths(iv.toLong()), dayOfMonth) else candidate
         }
 
         RecurringFrequency.YEARLY -> {
@@ -49,7 +51,27 @@ fun computeRecurringNextRun(
             // 月末天数保护：避免「2 月 31 日」等非法日期导致 LocalDate.of 抛异常
             val dom = min(dayOfMonth.coerceIn(1, 31), YearMonth.of(y, m).lengthOfMonth())
             val candidate = LocalDate.of(y, m, dom).atStartOfDay()
-            if (candidate.isBefore(now)) candidate.plusYears(iv.toLong()) else candidate
+            if (candidate.isBefore(now)) monthlyOccurrence(YearMonth.of(y, m).plusYears(iv.toLong()), dayOfMonth) else candidate
         }
+    }
+}
+
+private fun monthlyOccurrence(month: YearMonth, dayOfMonth: Int): LocalDateTime =
+    month.atDay(dayOfMonth.coerceIn(1, month.lengthOfMonth())).atStartOfDay()
+
+internal fun nextRecurringOccurrence(previous: LocalDateTime, rule: RecurringTransaction): LocalDateTime {
+    val interval = rule.interval.coerceAtLeast(1).toLong()
+    return when (rule.frequency) {
+        RecurringFrequency.DAILY -> previous.toLocalDate().plusDays(interval).atStartOfDay()
+        RecurringFrequency.WEEKLY -> previous.toLocalDate()
+            .with(TemporalAdjusters.next(DayOfWeek.of(rule.dayOfWeek.coerceIn(1, 7))))
+            .plusWeeks(interval - 1).atStartOfDay()
+        RecurringFrequency.MONTHLY ->
+            monthlyOccurrence(YearMonth.from(previous).plusMonths(interval), rule.dayOfMonth)
+        RecurringFrequency.YEARLY ->
+            monthlyOccurrence(
+                YearMonth.of(previous.year, rule.monthOfYear.coerceIn(1, 12)).plusYears(interval),
+                rule.dayOfMonth
+            )
     }
 }

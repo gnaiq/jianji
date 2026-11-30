@@ -24,7 +24,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -48,17 +51,12 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
-private sealed interface SettingsDestination {
-    data object Main : SettingsDestination
-    data object DataManagement : SettingsDestination
-    data object FunctionManagement : SettingsDestination
-    data object Appearance : SettingsDestination
-    data object About : SettingsDestination
+private enum class SettingsDestination {
+    Main, DataManagement, FunctionManagement, Appearance, About
 }
 
 @Composable
 fun SettingsScreen(
-    transactions: List<Transaction> = emptyList(),
     categories: List<Category> = emptyList(),
     accounts: List<Account> = emptyList(),
     templates: List<QuickTemplate> = emptyList(),
@@ -72,7 +70,8 @@ fun SettingsScreen(
     onDataCleared: () -> Unit = {},
     darkMode: Int = 0,
     onDarkModeChange: (Int) -> Unit = {},
-    onOpenTags: () -> Unit = {}
+    onOpenTags: () -> Unit = {},
+    onOpenCategories: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -120,7 +119,8 @@ fun SettingsScreen(
     var updateStatus by remember { mutableStateOf("检查更新") }
     var downloadProgress by remember { mutableIntStateOf(0) }
 
-    var destination by remember { mutableStateOf<SettingsDestination>(SettingsDestination.Main) }
+    var destination by rememberSaveable { mutableStateOf(SettingsDestination.Main) }
+    BackHandler(enabled = destination != SettingsDestination.Main) { destination = SettingsDestination.Main }
 
     when (destination) {
         SettingsDestination.Main -> {
@@ -130,7 +130,6 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item { Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-                item { SectionHeader("设置分组") }
                 item {
                     SettingsCard(
                         icon = Icons.Default.Backup,
@@ -191,6 +190,14 @@ fun SettingsScreen(
                 // === 功能管理 ===
         item { SectionHeader("功能管理") }
 
+        item {
+            SettingsCard(
+                icon = Icons.Default.Category,
+                title = "分类管理",
+                subtitle = "管理收入和支出分类",
+                onClick = onOpenCategories
+            )
+        }
         item {
             SettingsCard(
                 icon = Icons.Default.AccountBalance,
@@ -334,7 +341,7 @@ fun SettingsScreen(
         AccountManagementDialog(
             accounts = accounts,
             accountVM = accountVM,
-            accountBalances = transactionVM?.accountBalances?.value ?: emptyMap(),
+            accountBalances = transactionVM?.accountBalances?.collectAsStateWithLifecycle()?.value.orEmpty(),
             onDismiss = { showAccountDialog = false }
         )
     }
@@ -359,9 +366,20 @@ fun SettingsScreen(
     }
 
     if (showPosterDialog) {
-        AnnualPosterDialog(
+        val transactions by produceState<List<Transaction>?>(null, transactionVM) {
+            value = transactionVM?.getAllTransactionsSnapshot().orEmpty()
+        }
+        val snapshot = transactions
+        if (snapshot == null) {
+            AlertDialog(
+                onDismissRequest = { showPosterDialog = false },
+                title = { Text("读取年度账单…") },
+                text = { CircularProgressIndicator() },
+                confirmButton = { TextButton(onClick = { showPosterDialog = false }) { Text("关闭") } }
+            )
+        } else AnnualPosterDialog(
             posterGenerator = posterGenerator,
-            transactions = transactions,
+            transactions = snapshot,
             categories = categories,
             onDismiss = { showPosterDialog = false }
         )

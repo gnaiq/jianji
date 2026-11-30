@@ -22,12 +22,12 @@ class BudgetViewModel(
     suspend fun getMonthlyBudgetEntity(yearMonth: YearMonth): Budget? =
         budgetRepo.getTotalBudget(yearMonth.year, yearMonth.monthValue)
 
-    fun setBudget(budget: Budget) {
-        viewModelScope.launch { budgetRepo.setBudget(budget) }
+    suspend fun setBudget(budget: Budget) {
+        budgetRepo.setBudget(budget)
     }
 
-    fun deleteBudget(budget: Budget) {
-        viewModelScope.launch { budgetRepo.delete(budget) }
+    suspend fun deleteBudget(budget: Budget) {
+        budgetRepo.delete(budget)
     }
 
     suspend fun getBudgetProgress(year: Int, month: Int, budget: Budget?, categoryId: Long? = null): BudgetProgress {

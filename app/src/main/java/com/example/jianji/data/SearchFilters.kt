@@ -1,5 +1,6 @@
 package com.example.jianji.data
 
+import androidx.sqlite.db.SimpleSQLiteQuery
 import java.time.LocalDateTime
 
 /**
@@ -61,4 +62,75 @@ fun List<Transaction>.applySearchFilters(
         if (filters.endDate != null && tx.date >= filters.endDate) return@filter false
         true
     }.sortedByDescending { it.date }
+}
+
+
+internal fun SearchFilters.toHistoryQuery(): SimpleSQLiteQuery {
+    val predicates = mutableListOf("t.deleted_at IS NULL")
+    val args = mutableListOf<Any>()
+    fun filter(predicate: String, value: Any?) {
+        if (value != null) {
+            predicates.add(predicate)
+            args.add(value)
+        }
+    }
+
+    if (text.isNotBlank()) {
+        predicates.add("(t.description GLOB ? OR c.name GLOB ?)")
+        val pattern = text.toSearchPattern()
+        args.add(pattern)
+        args.add(pattern)
+    }
+    filter("t.type = ?", type?.name)
+    filter("t.accountId = ?", accountId)
+    filter("t.amount_cents / 100.0 >= ?", minAmount?.takeUnless { it.isNaN() })
+    filter("t.amount_cents / 100.0 <= ?", maxAmount?.takeUnless { it.isNaN() })
+    val converters = Converters()
+    filter("t.date >= ?", converters.fromLocalDateTime(startDate))
+    filter("t.date < ?", converters.fromLocalDateTime(endDate))
+    if (selectedCategories.isNotEmpty()) {
+        predicates.add("t.categoryId IN (${selectedCategories.joinToString { "?" }})")
+        args.addAll(selectedCategories)
+    }
+    if (selectedTags.isNotEmpty()) {
+        predicates.add(
+            "EXISTS (SELECT 1 FROM transaction_tags ref WHERE ref.transactionId = t.id " +
+                "AND ref.tagId IN (${selectedTags.joinToString { "?" }}))"
+        )
+        args.addAll(selectedTags)
+    }
+    val categoryJoin = if (text.isNotBlank()) " LEFT JOIN categories c ON c.id = t.categoryId" else ""
+    return SimpleSQLiteQuery(
+        "SELECT t.* FROM transactions t$categoryJoin WHERE ${predicates.joinToString(" AND ")} " +
+            "ORDER BY t.date DESC, t.id DESC",
+        args.toTypedArray()
+    )
+}
+
+
+// Match Kotlin's case-insensitive char comparison while keeping wildcard characters literal.
+private val caseVariants by lazy {
+    val variants = mutableMapOf<Char, MutableSet<Char>>()
+    for (character in Char.MIN_VALUE..Char.MAX_VALUE) {
+        val folded = character.uppercaseChar().lowercaseChar()
+        if (character != folded) variants.getOrPut(folded) { linkedSetOf(folded) }.add(character)
+    }
+    variants
+}
+
+internal fun String.toSearchPattern(): String = buildString {
+    append('*')
+    for (character in this@toSearchPattern) {
+        val variants = caseVariants[character.uppercaseChar().lowercaseChar()]
+        when {
+            variants != null -> {
+                append('[')
+                variants.forEach { append(it) }
+                append(']')
+            }
+            character in "[*?" -> append("[$character]")
+            else -> append(character)
+        }
+    }
+    append('*')
 }

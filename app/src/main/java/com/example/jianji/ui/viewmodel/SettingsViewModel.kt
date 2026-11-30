@@ -9,7 +9,6 @@ import com.example.jianji.core.backup.AutoBackup
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
-import timber.log.Timber
 
 /**
  * 设置与工具 ViewModel：模板管理、周期交易、备份、清除数据。
@@ -72,17 +71,6 @@ class SettingsViewModel(
         viewModelScope.launch { recurringRepo.deleteAll() }
     }
 
-    // -- Auto Backup --
-    fun autoBackup() {
-        viewModelScope.launch {
-            try {
-                AutoBackup.run(getApplication())
-            } catch (e: Exception) {
-                Timber.w(e, "autoBackup failed")
-            }
-        }
-    }
-
     // -- Clear all data --
     /**
      * 清除全部业务数据并重置为默认分类/账户。
@@ -114,8 +102,8 @@ class SettingsViewModel(
         AutoBackup.snapshotBeforeDestructive(getApplication(), "清除数据前")
         database.withTransaction {
             transactionRepository.deleteAll()
-            categoryRepo.deleteAll()
             budgetRepo.deleteAll()
+            categoryRepo.deleteAll()
             templateRepo.deleteAll()
             recurringRepo.deleteAll()
             accountRepo.deleteAll()

@@ -26,7 +26,8 @@ import java.time.LocalDateTime
         Index(value = ["accountId"]),
         Index(value = ["description"]),
         Index(value = ["date"]),
-        Index(value = ["deleted_at"]) // 回收站软删：按 deleted_at 非空过滤
+        Index(value = ["deleted_at"]),
+        Index(value = ["deleted_at", "date"]) // 回收站软删：按 deleted_at 非空过滤
     ]
 )
 data class Transaction(

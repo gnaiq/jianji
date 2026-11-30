@@ -66,9 +66,10 @@ fun SwipeToDeleteItem(
     SwipeToDismissBox(
         state = dismissState,
         backgroundContent = {
+            val errorContainer = MaterialTheme.colorScheme.errorContainer
             val color by animateColorAsState(
                 targetValue = when (dismissState.targetValue) {
-                    SwipeToDismissBoxValue.EndToStart -> Color.Red.copy(alpha = 0.8f)
+                    SwipeToDismissBoxValue.EndToStart -> errorContainer
                     else -> Color.Transparent
                 }
             )
@@ -78,7 +79,7 @@ fun SwipeToDeleteItem(
                 contentAlignment = Alignment.CenterEnd
             ) {
                 if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) {
-                    Icon(Icons.Default.Delete, "删除", tint = Color.White)
+                    Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.onErrorContainer)
                 }
             }
         },

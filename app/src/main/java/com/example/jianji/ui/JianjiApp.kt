@@ -15,94 +15,56 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.CancellationException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDateTime
+import java.time.YearMonth
 import kotlinx.coroutines.launch
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.jianji.data.*
-import com.example.jianji.core.backup.BackupScheduler
-import com.example.jianji.widget.JianjiWidget
 import timber.log.Timber
-import androidx.glance.GlanceId
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import com.example.jianji.ui.components.AddTransactionDialog
 import com.example.jianji.ui.components.CategoryFormDialog
 import com.example.jianji.ui.components.TagFormDialog
 import com.example.jianji.ui.screens.*
+import com.example.jianji.ui.screens.settings.BudgetSettingsDialog
+import java.time.LocalDate
 import com.example.jianji.ui.viewmodel.*
 import com.example.jianji.data.Transaction as AppTransaction
 import org.koin.androidx.compose.koinViewModel
-import java.time.LocalDate
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 
-// §4 五页签底部 NavigationBar：图标 + 短标签，「分类管理」更名「分类」
-// §10 Nav-Compose 单 Activity：用 NavHost + navController 管理全部屏幕路由，
-//      底部 5 个主 tab 走 NavHost 的 startDestination 体系，日历/回收站/标签为次级路由。
 enum class Tab(val label: String, val icon: ImageVector, val route: String) {
     HOME("首页", Icons.Filled.Home, "home"),
     STATISTICS("统计", Icons.Filled.BarChart, "statistics"),
     CATEGORIES("分类", Icons.Filled.Category, "categories"),
     HISTORY("历史", Icons.Filled.History, "history"),
+    CATEGORY_HISTORY("分类流水", Icons.Filled.History, "history/{category}/{type}/{start}/{end}"),
     SETTINGS("设置", Icons.Filled.Settings, "settings"),
     CALENDAR("日历", Icons.Filled.DateRange, "calendar"),
     RECYCLE("回收站", Icons.Filled.DeleteSweep, "recycle"),
     TAGS("标签", Icons.Filled.Label, "tags")
 }
 
-@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JianjiApp(
     darkMode: Int = 0,
     onDarkModeChange: (Int) -> Unit = {}
 ) {
-    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val transactionVM: TransactionViewModel = koinViewModel()
     val categoryVM: CategoryViewModel = koinViewModel()
     val accountVM: AccountViewModel = koinViewModel()
     val budgetVM: BudgetViewModel = koinViewModel()
     val tagVM: TagViewModel = koinViewModel()
     val settingsVM: SettingsViewModel = koinViewModel()
-    val transactions by transactionVM.transactions.collectAsState()
-    val categories by categoryVM.categories.collectAsState()
-    val monthlyIncome by transactionVM.monthlyIncome.collectAsState()
-    val monthlyExpense by transactionVM.monthlyExpense.collectAsState()
-    val dailyExpense by transactionVM.dailyExpense.collectAsState()
-    val monthlyBudget by budgetVM.getMonthlyBudget(java.time.YearMonth.now()).collectAsState(initial = 0.0)
-    val allAccounts by accountVM.allAccounts.collectAsState()
-    val allTemplates by settingsVM.allTemplates.collectAsState()
-    val allRecurring by settingsVM.recurringTransactions.collectAsState()
-
-    // 周期备份排期由 JianjiApplication.onCreate 统一负责（KEEP 语义，此处重复调用已移除）
-        // §1 P0 即时备份节流：跳过冷启动初始发射 + debounce 5s，
-        // 连续记 N 笔账仅在停止操作 5 秒后合并为一次全量落盘（原实现每次发射都写 MediaStore）。
-        // 覆盖交易/分类/账户/模板/周期记账变更（原实现仅监听交易，其余数据变更不触发备份）
-        LaunchedEffect(Unit) {
-            snapshotFlow { listOf(transactions, categories, allAccounts, allTemplates, allRecurring) }
-                .drop(1)
-                .debounce(5_000)
-                .collect {
-                    if (BackupScheduler.isImmediateBackupEnabled(context)) {
-                        settingsVM.autoBackup()
-                    }
-                }
-        }
-        // 数据变化时刷新桌面小组件（P1-6）
-        LaunchedEffect(transactions) {
-            try {
-                val manager = GlanceAppWidgetManager(context)
-                manager.getGlanceIds(JianjiWidget::class.java).forEach { id: GlanceId ->
-                    JianjiWidget().update(context, id)
-                }
-            } catch (e: Exception) {
-                Timber.w(e, "刷新桌面小组件失败")
-            }
-        }
+    val categories by categoryVM.categories.collectAsStateWithLifecycle()
+    val allAccounts by accountVM.allAccounts.collectAsStateWithLifecycle()
+    val allTemplates by settingsVM.allTemplates.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -114,6 +76,20 @@ fun JianjiApp(
     // （原实现 LaunchedEffect(pendingUndo) 每次 drop(1) 生成新 list 触发 effect 重启，
     // 会使挂起的 showSnackbar 被取消，可能丢失“撤销”点击。Channel 天然串行消费，无此隐患）。
     val undoChannel = remember { Channel<AppTransaction>(Channel.UNLIMITED) }
+    fun deleteTransaction(tx: AppTransaction) {
+        scope.launch {
+            try {
+                transactionVM.softDelete(tx)
+                undoChannel.send(tx)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "删除交易失败")
+                snackbarHostState.showSnackbar("删除失败，请重试")
+            }
+        }
+    }
+
     var showTagForm by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         for (tx in undoChannel) {
@@ -133,11 +109,15 @@ fun JianjiApp(
     // 对话框 / 表单状态
     var showAddDialog by remember { mutableStateOf(false) }
     var topCategoryIds by remember { mutableStateOf<Map<TransactionType, List<Long>>>(emptyMap()) }
-    var showAddCategoryDialogTab by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<AppTransaction?>(null) }
     var showAddCategoryQuick by remember { mutableStateOf(false) }
     var addCategoryQuickType by remember { mutableStateOf(TransactionType.EXPENSE) }
-    var categoryTabType by remember { mutableStateOf(CategoryType.EXPENSE) }
+    var budgetMonth by remember { mutableStateOf<YearMonth?>(null) }
+    var templateSaving by remember { mutableStateOf(false) }
+    fun openNewTransaction() {
+        editingTransaction = null
+        showAddDialog = true
+    }
 
     // 打开添加交易弹窗时预加载高频分类统计
     LaunchedEffect(showAddDialog) {
@@ -149,43 +129,44 @@ fun JianjiApp(
         }
     }
 
+    val mainTabs = listOf(Tab.HOME, Tab.HISTORY, Tab.STATISTICS, Tab.SETTINGS)
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                listOf(Tab.HOME, Tab.STATISTICS, Tab.CATEGORIES, Tab.HISTORY, Tab.SETTINGS).forEach { tab ->
-                    NavigationBarItem(
-                        selected = currentRoute == tab.route,
-                        onClick = {
-                            navController.navigate(tab.route) {
-                                popUpTo(navController.graph.startDestinationId) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                            if (tab.route != Tab.HOME.route) { isSearching = false; searchQuery = "" }
-                        },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
-                    )
+            if (mainTabs.any { it.route == currentRoute } || currentRoute == Tab.CATEGORY_HISTORY.route) {
+                NavigationBar {
+                    mainTabs.forEach { tab ->
+                        NavigationBarItem(
+                            selected = currentRoute == tab.route ||
+                                (tab == Tab.HISTORY && currentRoute == Tab.CATEGORY_HISTORY.route),
+                            onClick = {
+                                navController.navigate(tab.route) {
+                                    popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                                if (tab != Tab.HOME) {
+                                    isSearching = false
+                                    searchQuery = ""
+                                }
+                            },
+                            icon = { Icon(tab.icon, contentDescription = null) },
+                            label = { Text(tab.label) }
+                        )
+                    }
                 }
             }
         },
         floatingActionButton = {
-            if (currentRoute != Tab.SETTINGS.route && currentRoute != Tab.CALENDAR.route &&
-                currentRoute != Tab.RECYCLE.route && currentRoute != Tab.TAGS.route && !isSearching
+            if (currentRoute in listOf(Tab.HOME.route, Tab.HISTORY.route, Tab.CATEGORY_HISTORY.route, Tab.STATISTICS.route) &&
+                !isSearching
             ) {
-                FloatingActionButton(
-                    onClick = {
-                        if (currentRoute == Tab.CATEGORIES.route) {
-                            showAddCategoryDialogTab = true
-                        } else {
-                            editingTransaction = null
-                            showAddDialog = true
-                        }
-                    },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Add")
-                }
+                ExtendedFloatingActionButton(
+                    onClick = ::openNewTransaction,
+                    text = { Text("记一笔") },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -196,50 +177,73 @@ fun JianjiApp(
             modifier = Modifier.fillMaxSize().padding(innerPadding)
         ) {
             composable(Tab.HOME.route) {
+                val today by transactionVM.today.collectAsStateWithLifecycle()
+                val month = YearMonth.from(today)
+                val budgetFlow = remember(month, budgetVM) { budgetVM.getMonthlyBudget(month) }
                 HomeScreen(
-                    transactions = transactions,
+                    transactionVM = transactionVM,
+                    today = today,
                     categories = categories,
-                    monthlyIncome = monthlyIncome,
-                    monthlyExpense = monthlyExpense,
-                    dailyExpense = dailyExpense,
-                    monthlyBudget = monthlyBudget,
+                    monthlyIncome = transactionVM.monthlyIncome.collectAsStateWithLifecycle().value,
+                    monthlyExpense = transactionVM.monthlyExpense.collectAsStateWithLifecycle().value,
+                    monthlyBudget = key(month) { budgetFlow.collectAsStateWithLifecycle(initialValue = null).value },
                     accounts = allAccounts,
                     templates = allTemplates,
-                    recurringTransactions = allRecurring,
                     searchQuery = searchQuery,
                     isSearching = isSearching,
                     onSearchQueryChange = { searchQuery = it },
                     onToggleSearch = { isSearching = !isSearching },
                     onTransactionClick = { editingTransaction = it },
-                    onDeleteTransaction = { tx -> transactionVM.softDelete(tx); undoChannel.trySend(tx) },
-                    transactionTagMap = tagVM.transactionTagMap.collectAsState().value,
+                    onDeleteTransaction = ::deleteTransaction,
+                    transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value,
                     onOpenCalendar = { navController.navigate(Tab.CALENDAR.route) },
-                    onUseTemplate = { template ->
-                        settingsVM.useTemplate(template.id)
-                        transactionVM.addTransaction(
-                            categoryId = template.categoryId,
-                            amount = template.amountCents / 100.0,
-                            type = template.type,
-                            description = template.description,
-                            date = java.time.LocalDateTime.now(),
-                            accountId = template.accountId
-                        )
-                    },
-                    onProcessRecurring = { transactionVM.processRecurringDue() }
+                    onOpenBudget = { budgetMonth = month },
+                    onAddTransaction = ::openNewTransaction,
+                    templateSaving = templateSaving,
+                    onUseTemplate = useTemplate@{ template ->
+                        if (templateSaving) return@useTemplate
+                        templateSaving = true
+                        scope.launch {
+                            try {
+                                transactionVM.saveTransaction(
+                                    AppTransaction(
+                                        categoryId = template.categoryId,
+                                        amountCents = template.amountCents,
+                                        type = template.type,
+                                        description = template.description,
+                                        date = LocalDateTime.now(),
+                                        accountId = template.accountId
+                                    )
+                                )
+                                settingsVM.useTemplate(template.id)
+                                scope.launch { snackbarHostState.showSnackbar("已记一笔") }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.w(e, "使用快捷模板失败")
+                                scope.launch { snackbarHostState.showSnackbar("模板记账失败，请检查模板设置") }
+                            } finally {
+                                templateSaving = false
+                            }
+                        }
+                    }
                 )
             }
             composable(Tab.STATISTICS.route) {
                 StatisticsScreen(
-                    transactions = transactions,
-                    categories = categories
+                    transactionVM = transactionVM,
+                    categories = categories,
+                    onOpenCategory = { categoryId, type, start, end ->
+                        navController.navigate("history/$categoryId/${type.name}/${start.toLocalDate()}/${end.toLocalDate()}")
+                    }
                 )
             }
             composable(Tab.CATEGORIES.route) {
                 CategoryManagementScreen(
                     categories = categories,
-                    onAddCategory = { name, icon, type ->
+                    onAddCategory = { name, icon, color, type ->
                         val ct = if (type == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
-                        categoryVM.addCategory(name, icon, ct)
+                        categoryVM.addCategory(name, icon, ct, color = color)
                     },
                     onAddSubCategory = { name, icon, color, type, parentId ->
                         val ct = if (type == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
@@ -248,30 +252,41 @@ fun JianjiApp(
                     onDeleteCategory = { categoryVM.deleteCategory(it) },
                     onUpdateCategory = { categoryVM.updateCategory(it) },
                     onMoveCategory = { category, delta -> categoryVM.moveCategory(category, delta) },
-                    showAddCategoryDialog = showAddCategoryDialogTab,
-                    onDismissAddDialog = { showAddCategoryDialogTab = false },
-                    onTypeChanged = { categoryTabType = if (it == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME }
+                    onBack = { navController.popBackStack() }
                 )
             }
-            composable(Tab.HISTORY.route) {
-                HistoryScreen(
-                    transactions = transactions,
-                    categories = categories,
-                    accounts = allAccounts,
-                    tags = tagVM.tags.collectAsState().value,
-                    transactionTagMap = tagVM.transactionTagMap.collectAsState().value,
-                    onTransactionClick = { editingTransaction = it },
-                    onDeleteTransaction = { tx -> transactionVM.softDelete(tx); undoChannel.trySend(tx) },
-                    onOpenRecycle = { navController.navigate(Tab.RECYCLE.route) }
-                )
+            listOf(Tab.HISTORY, Tab.CATEGORY_HISTORY).forEach { destination ->
+                composable(destination.route) { entry ->
+                    val args = entry.arguments
+                    val categoryId = args?.getString("category")?.toLongOrNull()
+                    val initialFilters = remember(entry) {
+                        if (categoryId == null) SearchFilters() else SearchFilters(
+                            type = args?.getString("type")?.let(TransactionType::valueOf),
+                            startDate = args?.getString("start")?.let(LocalDate::parse)?.atStartOfDay(),
+                            endDate = args?.getString("end")?.let(LocalDate::parse)?.atStartOfDay(),
+                            selectedCategories = setOf(categoryId)
+                        )
+                    }
+                    HistoryScreen(
+                        transactionVM = transactionVM,
+                        categories = categories,
+                        accounts = allAccounts,
+                        tags = tagVM.tags.collectAsStateWithLifecycle().value,
+                        onTransactionClick = { editingTransaction = it },
+                        onDeleteTransaction = ::deleteTransaction,
+                        onOpenRecycle = { navController.navigate(Tab.RECYCLE.route) },
+                        initialFilters = initialFilters,
+                        onAddTransaction = ::openNewTransaction,
+                        transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value
+                    )
+                }
             }
             composable(Tab.SETTINGS.route) {
                 SettingsScreen(
-                    transactions = transactions,
                     categories = categories,
                     accounts = allAccounts,
                     templates = allTemplates,
-                    recurringTransactions = allRecurring,
+                    recurringTransactions = settingsVM.recurringTransactions.collectAsStateWithLifecycle().value,
                     transactionVM = transactionVM,
                     categoryVM = categoryVM,
                     accountVM = accountVM,
@@ -283,13 +298,16 @@ fun JianjiApp(
                     },
                     darkMode = darkMode,
                     onDarkModeChange = onDarkModeChange,
-                    onOpenTags = { navController.navigate(Tab.TAGS.route) }
+                    onOpenTags = { navController.navigate(Tab.TAGS.route) },
+                    onOpenCategories = { navController.navigate(Tab.CATEGORIES.route) }
                 )
             }
             composable(Tab.CALENDAR.route) {
                 CalendarScreen(
-                    transactions = transactions,
+                    transactionVM = transactionVM,
                     categories = categories,
+                    accounts = allAccounts,
+                    transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -308,50 +326,88 @@ fun JianjiApp(
             }
         }
 
+        budgetMonth?.let { month ->
+            BudgetSettingsDialog(budgetVM, month = month, onDismiss = { budgetMonth = null })
+        }
+
         // 交易录入 / 标签 / 分类 弹层：状态驱动，独立于导航栈
         if (showAddDialog || editingTransaction != null) {
-            AddTransactionDialog(
-                categories = categories,
-                editingTransaction = editingTransaction,
-                templates = allTemplates,
-                accounts = allAccounts,
-                accountBalances = transactionVM.accountBalances.value,
-                tags = tagVM.tags.value,
-                initialTagIds = editingTransaction?.let {
-                    tagVM.transactionTagMap.value[it.id]?.map { t -> t.id } ?: emptyList()
-                } ?: emptyList(),
-                onRequestAddTag = { showTagForm = true },
-                onDismiss = {
-                    showAddDialog = false
-                    editingTransaction = null
-                },
-                onConfirm = { categoryId, amount, type, description, date, accountId, toAccountId, tagIds ->
-                    if (editingTransaction != null) {
-                        transactionVM.updateTransaction(
-                            editingTransaction!!.copy(
+            val editing = editingTransaction
+            key(editing?.id) {
+                var isSaving by remember { mutableStateOf(false) }
+                var saveError by remember { mutableStateOf<String?>(null) }
+                val initialTags by produceState<List<Long>?>(if (editing == null) emptyList() else null) {
+                    if (editing != null) {
+                        try {
+                            value = tagVM.getTransactionTagIds(editing.id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Timber.w(e, "读取交易标签失败")
+                            saveError = "读取标签失败，请关闭后重新打开"
+                        }
+                    }
+                }
+
+                AddTransactionDialog(
+                    categories = categories,
+                    editingTransaction = editing,
+                    templates = allTemplates,
+                    accounts = allAccounts,
+                    accountBalances = transactionVM.accountBalances.collectAsStateWithLifecycle().value,
+                    tags = tagVM.tags.collectAsStateWithLifecycle().value,
+                    initialTagIds = initialTags,
+                    isSaving = isSaving,
+                    saveError = saveError,
+                    onRequestAddTag = { showTagForm = true },
+                    onDismiss = {
+                        if (!isSaving) {
+                            showAddDialog = false
+                            editingTransaction = null
+                        }
+                    },
+                    onConfirm = { categoryId, amountCents, type, description, date, accountId, toAccountId, tagIds ->
+                        if (!isSaving) {
+                            isSaving = true
+                            saveError = null
+                            val tx = (editing ?: AppTransaction(
+                                categoryId = categoryId, amountCents = amountCents, type = type, date = date
+                            )).copy(
                                 categoryId = categoryId,
-                                amountCents = Math.round(amount * 100),
+                                amountCents = amountCents,
                                 type = type,
                                 description = description,
                                 date = date,
                                 accountId = accountId,
-                                // P1：非转账类型强制清空 toAccountId，避免「转账→收/支」切换后残留脏字段
-                                toAccountId = if (type == TransactionType.TRANSFER) toAccountId else null
-                            ),
-                            tagIds = tagIds
-                        )
-                    } else {
-                        transactionVM.addTransaction(categoryId, amount, type, description, date, accountId, toAccountId, tagIds)
+                                toAccountId = toAccountId
+                            )
+                            scope.launch {
+                                try {
+                                    transactionVM.saveTransaction(tx, tagIds)
+                                    showAddDialog = false
+                                    editingTransaction = null
+                                    val message = if (editing == null) "已记一笔" else "已保存修改"
+                                    scope.launch { snackbarHostState.showSnackbar(message) }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: IllegalArgumentException) {
+                                    saveError = e.message ?: "请检查交易信息"
+                                } catch (e: Exception) {
+                                    Timber.w(e, "保存交易失败")
+                                    saveError = "保存失败，请重试"
+                                } finally {
+                                    isSaving = false
+                                }
+                            }
+                        }
+                    },
+                    topCategoryIds = topCategoryIds,
+                    onRequestAddCategory = { type ->
+                        addCategoryQuickType = type
+                        showAddCategoryQuick = true
                     }
-                    showAddDialog = false
-                    editingTransaction = null
-                },
-                topCategoryIds = topCategoryIds,
-                onRequestAddCategory = { type ->
-                    addCategoryQuickType = type
-                    showAddCategoryQuick = true
-                }
-            )
+                )
+            }
         }
 
         if (showTagForm) {

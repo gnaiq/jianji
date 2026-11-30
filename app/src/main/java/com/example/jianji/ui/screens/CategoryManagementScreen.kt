@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -53,14 +54,12 @@ import com.example.jianji.data.TransactionType
 @Composable
 fun CategoryManagementScreen(
     categories: List<Category> = emptyList(),
-    onAddCategory: (String, String, TransactionType) -> Unit = { _, _, _ -> },
+    onAddCategory: (String, String, String, TransactionType) -> Unit = { _, _, _, _ -> },
     onAddSubCategory: (String, String, String, TransactionType, Long) -> Unit = { _, _, _, _, _ -> },
     onDeleteCategory: (Category) -> Unit = {},
     onUpdateCategory: (Category) -> Unit = {},
     onMoveCategory: (Category, Int) -> Unit = { _, _ -> },
-    showAddCategoryDialog: Boolean = false,
-    onDismissAddDialog: () -> Unit = {},
-    onTypeChanged: (TransactionType) -> Unit = {}
+    onBack: () -> Unit = {}
 ) {
     var selectedType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var editingCategory by remember { mutableStateOf<Category?>(null) }
@@ -68,7 +67,7 @@ fun CategoryManagementScreen(
     var deletingCategory by remember { mutableStateOf<Category?>(null) }
     var expandedMajors by remember { mutableStateOf(setOf<Long>()) }
 
-    remember(selectedType) { onTypeChanged(selectedType) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
 
     val ct = if (selectedType == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
     val filtered = categories.filter { it.type == ct && !it.isSystem }
@@ -77,11 +76,11 @@ fun CategoryManagementScreen(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            "分类",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") }
+            Text("分类管理", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = { showAddCategoryDialog = true }) { Text("新增分类") }
+        }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
@@ -104,7 +103,7 @@ fun CategoryManagementScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "暂无分类，点击右下角 + 添加",
+                    "暂无分类",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                 )
@@ -153,8 +152,11 @@ fun CategoryManagementScreen(
         RichCategoryFormDialog(
             title = "添加分类",
             categoryType = selectedType,
-            onConfirm = { name, icon, _ -> onAddCategory(name, icon, selectedType) },
-            onDismiss = onDismissAddDialog
+            onConfirm = { name, icon, color ->
+                onAddCategory(name.trim(), icon, color, selectedType)
+                showAddCategoryDialog = false
+            },
+            onDismiss = { showAddCategoryDialog = false }
         )
     }
 

@@ -7,6 +7,22 @@ import com.example.jianji.data.CategoryRepository
 import com.example.jianji.data.AccountRepository
 import com.example.jianji.data.JianjiDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import androidx.room.withTransaction
+import androidx.room.InvalidationTracker
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import com.example.jianji.widget.JianjiWidget
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -16,6 +32,11 @@ import java.io.PrintWriter
 import java.io.StringWriter
 
 class JianjiApplication : Application() {
+    private val widgetChanges = Channel<Unit>(Channel.CONFLATED)
+    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal lateinit var databaseReady: Deferred<Unit>
+        private set
+
     override fun onCreate() {
         super.onCreate()
         // Koin DI 初始化（必须在其他组件之前）
@@ -31,10 +52,57 @@ class JianjiApplication : Application() {
         installCrashHandler()
         BackupScheduler.ensureScheduled(this)
         // 首次安装时种植默认分类与账户（seedDefaults 自带判空守卫，已存在数据则跳过）
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            val db = JianjiDatabase.getDatabase(this@JianjiApplication)
-            CategoryRepository(db.categoryDao()).seedDefaults()
-            AccountRepository(db.accountDao()).seedDefaults()
+        val db = JianjiDatabase.getDatabase(this)
+        initializeLedger()
+        observeLedgerChanges(db)
+    }
+
+    @Synchronized
+    internal fun initializeLedger(): Deferred<Unit> {
+        if (::databaseReady.isInitialized && databaseReady.isActive) return databaseReady
+        val db = JianjiDatabase.getDatabase(this)
+        return applicationScope.async {
+            db.withTransaction {
+                CategoryRepository(db.categoryDao()).seedDefaults()
+                AccountRepository(db.accountDao()).seedDefaults()
+            }
+        }.also { databaseReady = it }
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun observeLedgerChanges(db: JianjiDatabase) {
+        val changes = callbackFlow {
+            val observer = object : InvalidationTracker.Observer(
+                "transactions", "categories", "accounts", "budgets", "recurring_transactions",
+                "quick_templates", "tags", "transaction_tags"
+            ) {
+                override fun onInvalidated(tables: Set<String>) {
+                    trySend(tables)
+                }
+            }
+            db.invalidationTracker.addObserver(observer)
+            awaitClose { db.invalidationTracker.removeObserver(observer) }
+        }
+        applicationScope.launch {
+            changes.collect { tables ->
+                BackupScheduler.scheduleImmediate(this@JianjiApplication)
+                if ("transactions" in tables) widgetChanges.trySend(Unit)
+            }
+        }
+        applicationScope.launch {
+            widgetChanges.receiveAsFlow().debounce(250).collect {
+                try {
+                    val context = this@JianjiApplication
+                    val widget = JianjiWidget()
+                    GlanceAppWidgetManager(context).getGlanceIds(JianjiWidget::class.java).forEach { id ->
+                        widget.update(context, id)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "刷新桌面小组件失败")
+                }
+            }
         }
     }
 
