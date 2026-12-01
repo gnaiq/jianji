@@ -1,36 +1,65 @@
-name: Inspect Jianji release signing
+name: Build and publish verified Jianji v1.6.42
 on: workflow_dispatch
 permissions:
-  contents: read
+  contents: write
 jobs:
-  certificate:
+  release:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v1.6.42
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: temurin
-      - name: Compare the configured certificate to the published v1.6.41 certificate
+      - name: Verify the release source and set up Gradle
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 20218c5b73acf33fc78ec116697d030a81b47003
+          chmod +x gradlew
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and test the tagged code
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_FILE: release.keystore
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           umask 077
-          cert_dir=$(mktemp -d)
-          trap 'rm -rf -- "$cert_dir"' EXIT
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$cert_dir/signing.keystore"
-          keytool -exportcert -keystore "$cert_dir/signing.keystore" \
-            -storepass:env KEY_STORE_PASSWORD -alias "$KEY_ALIAS" -file "$cert_dir/certificate.der"
-          configured=$(sha256sum "$cert_dir/certificate.der" | cut -d' ' -f1)
+          trap 'rm -f app/release.keystore' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          ./gradlew :app:assembleRelease :app:testDebugUnitTest
+          signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -x "$signer"
+          apk=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          test -n "$apk"
           expected=a444e6eccb369795d401b263108eb19433c98314d11727b448b7057b41f52af6
-          printf 'Configured certificate SHA-256 %s\n' "$configured"
-          printf 'Published v1.6.41 certificate SHA-256 %s\n' "$expected"
-          if [ "$configured" != "$expected" ]; then
-            echo "::error::Configured signing certificate does not match v1.6.41"
-            echo "Certificate fingerprints present in the configured keystore:"
-            keytool -list -v -keystore "$cert_dir/signing.keystore" -storepass:env KEY_STORE_PASSWORD \
-              | sed -nE 's/^([[:space:]]*SHA256:.*)$/\1/p'
-            exit 1
+          certificate() {
+            "$signer" verify --print-certs "$1" \
+              | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest: / { print tolower($2) }' \
+              | sort -u
+          }
+          original=$(certificate "$apk")
+          if [ "$original" = "$expected" ]; then
+            cp "$apk" jianji-v1.6.42.apk
+          else
+            printf 'Gradle APK signer was %s. Signing with the verified repository key.\n' "$original"
+            "$signer" sign --ks app/release.keystore --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEY_STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out jianji-v1.6.42.apk "$apk"
           fi
+          actual=$(certificate jianji-v1.6.42.apk)
+          printf 'APK signing certificate SHA-256 %s\n' "$actual"
+          test "$actual" = "$expected"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging jianji-v1.6.42.apk > /tmp/jianji-apk-badging
+          grep -F "package: name='com.example.jianji' versionCode='72' versionName='1.6.42'" /tmp/jianji-apk-badging
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create v1.6.42 jianji-v1.6.42.apk --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title v1.6.42 --generate-notes
