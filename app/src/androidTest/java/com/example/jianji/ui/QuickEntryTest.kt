@@ -16,9 +16,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.jianji.data.Account
 import com.example.jianji.data.Category
 import com.example.jianji.data.CategoryType
+import com.example.jianji.data.QuickTemplate
 import com.example.jianji.data.Transaction
 import com.example.jianji.data.TransactionType
 import com.example.jianji.ui.components.AddTransactionDialog
+import java.time.LocalDate
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -78,6 +80,28 @@ class QuickEntryTest {
         amount.assertTextContains("18.50")
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle { assertEquals(listOf(1850L, 1850L), amounts) }
+    }
+
+    @Test
+    fun templateAndCalendarDateArePrefilledAndTypeChangesPreserveThem() {
+        val date = LocalDate.now().minusDays(3)
+        val template = QuickTemplate(categoryId = 1, amountCents = 1850,
+            type = TransactionType.EXPENSE, description = "模板午餐", accountId = 1)
+        val saved = mutableListOf<Pair<Long, LocalDate>>()
+        compose.setContent {
+            MaterialTheme {
+                AddTransactionDialog(categories = categories, accounts = accounts,
+                    initialDate = date, initialTemplate = template, onDismiss = {},
+                    onConfirm = { _, cents, _, _, recordedAt, _, _, _ -> saved.add(cents to recordedAt.toLocalDate()) })
+            }
+        }
+        compose.onNodeWithTag("transaction-amount").assertTextContains("18.50")
+        compose.onNodeWithText("转账").performClick()
+        compose.onNodeWithTag("transaction-amount").assertTextContains("18.50")
+        compose.onNodeWithText("支出").performClick()
+        compose.onNodeWithText(date.toString()).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle { assertEquals(listOf(1850L to date), saved) }
     }
 
     @Test

@@ -38,6 +38,9 @@ interface TransactionDao {
     @RawQuery(observedEntities = [Transaction::class, Category::class, TransactionTagCrossRef::class])
     fun pageHistory(query: SupportSQLiteQuery): PagingSource<Int, Transaction>
 
+    @RawQuery(observedEntities = [Transaction::class, Category::class, TransactionTagCrossRef::class])
+    fun observeHistoryTotals(query: SupportSQLiteQuery): Flow<HistoryTotals>
+
     @Query("""
         SELECT t.* FROM transactions t LEFT JOIN categories c ON c.id = t.categoryId
         WHERE t.deleted_at IS NULL
@@ -153,9 +156,10 @@ interface TransactionDao {
     @Query("""
         SELECT CAST(substr(date, 1, 4) AS INTEGER) AS year, COALESCE(SUM(amount_cents), 0) AS expenseCents
         FROM transactions WHERE deleted_at IS NULL AND type = 'EXPENSE' AND date >= :start AND date < :end
+            AND (:accountId IS NULL OR accountId = :accountId)
         GROUP BY substr(date, 1, 4)
     """)
-    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime): Flow<List<AnnualExpense>>
+    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime, accountId: Long?): Flow<List<AnnualExpense>>
 
     // 高频分类：按交易笔数降序，取各类型前 6 个 categoryId
     @Query("""

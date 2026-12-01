@@ -19,13 +19,14 @@ data class SearchFilters(
     // 多选分类过滤：非空时只保留命中所选分类之一的交易
     val selectedCategories: Set<Long> = emptySet(),
     // 多选标签过滤：非空时只保留命中全部所选标签的交易（AND 语义）
-    val selectedTags: Set<Long> = emptySet()
+    val selectedTags: Set<Long> = emptySet(),
+    val cashFlowOnly: Boolean = false
 ) {
     val isEmpty: Boolean
         get() = text.isBlank() && type == null && accountId == null &&
                 minAmount == null && maxAmount == null &&
                 startDate == null && endDate == null &&
-                selectedCategories.isEmpty() && selectedTags.isEmpty()
+                selectedCategories.isEmpty() && selectedTags.isEmpty() && !cashFlowOnly
 }
 
 /**
@@ -49,7 +50,8 @@ fun List<Transaction>.applySearchFilters(
             if (!hit) return@filter false
         }
         if (filters.type != null && tx.type != filters.type) return@filter false
-        if (filters.accountId != null && tx.accountId != filters.accountId) return@filter false
+        if (filters.cashFlowOnly && tx.type == TransactionType.TRANSFER) return@filter false
+        if (filters.accountId != null && !tx.matchesAccount(filters.accountId)) return@filter false
         if (filters.selectedCategories.isNotEmpty() && tx.categoryId !in filters.selectedCategories) return@filter false
         // 多选标签过滤：AND 语义（交易必须命中全部选中标签）
         if (filters.selectedTags.isNotEmpty()) {
@@ -65,7 +67,12 @@ fun List<Transaction>.applySearchFilters(
 }
 
 
-internal fun SearchFilters.toHistoryQuery(): SimpleSQLiteQuery {
+internal fun Transaction.matchesAccount(id: Long): Boolean =
+    accountId == id || (type == TransactionType.TRANSFER && toAccountId == id)
+
+data class HistoryTotals(val count: Int, val expenseCents: Long, val incomeCents: Long)
+
+internal fun SearchFilters.toHistoryQuery(totals: Boolean = false): SimpleSQLiteQuery {
     val predicates = mutableListOf("t.deleted_at IS NULL")
     val args = mutableListOf<Any>()
     fun filter(predicate: String, value: Any?) {
@@ -82,7 +89,12 @@ internal fun SearchFilters.toHistoryQuery(): SimpleSQLiteQuery {
         args.add(pattern)
     }
     filter("t.type = ?", type?.name)
-    filter("t.accountId = ?", accountId)
+    if (cashFlowOnly) predicates.add("t.type <> 'TRANSFER'")
+    accountId?.let { id ->
+        predicates.add("(t.accountId = ? OR (t.type = 'TRANSFER' AND t.toAccountId = ?))")
+        args.add(id)
+        args.add(id)
+    }
     filter("t.amount_cents / 100.0 >= ?", minAmount?.takeUnless { it.isNaN() })
     filter("t.amount_cents / 100.0 <= ?", maxAmount?.takeUnless { it.isNaN() })
     val converters = Converters()
@@ -100,9 +112,14 @@ internal fun SearchFilters.toHistoryQuery(): SimpleSQLiteQuery {
         args.addAll(selectedTags)
     }
     val categoryJoin = if (text.isNotBlank()) " LEFT JOIN categories c ON c.id = t.categoryId" else ""
+    val projection = if (totals) {
+        "COUNT(*) AS count, " +
+            "COALESCE(SUM(CASE WHEN t.type = 'EXPENSE' THEN t.amount_cents ELSE 0 END), 0) AS expenseCents, " +
+            "COALESCE(SUM(CASE WHEN t.type = 'INCOME' THEN t.amount_cents ELSE 0 END), 0) AS incomeCents"
+    } else "t.*"
+    val order = if (totals) "" else " ORDER BY t.date DESC, t.id DESC"
     return SimpleSQLiteQuery(
-        "SELECT t.* FROM transactions t$categoryJoin WHERE ${predicates.joinToString(" AND ")} " +
-            "ORDER BY t.date DESC, t.id DESC",
+        "SELECT $projection FROM transactions t$categoryJoin WHERE ${predicates.joinToString(" AND ")}$order",
         args.toTypedArray()
     )
 }

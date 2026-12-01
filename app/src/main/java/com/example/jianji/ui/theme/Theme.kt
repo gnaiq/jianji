@@ -28,43 +28,51 @@ private val DarkLedger = LedgerColors(Color(0xFF82DCAB), Color(0xFFFFA7A5), Colo
 val LocalLedgerColors = staticCompositionLocalOf { LightLedger }
 
 private val DarkColorScheme = darkColorScheme(
-    primary = IndigoDark,
-    onPrimary = Color(0xFF22245E),
-    primaryContainer = Color(0xFF343669),
-    onPrimaryContainer = Color(0xFFE3E4FF),
-    secondary = TealDark,
-    tertiary = VioletDark,
-    background = Color(0xFF151622),
-    onBackground = Color(0xFFF1F1FA),
-    surface = Color(0xFF1E2030),
-    onSurface = Color(0xFFF1F1FA),
-    surfaceVariant = Color(0xFF2D3043),
-    onSurfaceVariant = Color(0xFFCDCEE0),
-    outline = Color(0xFF9396AD),
-    outlineVariant = Color(0xFF454860)
+    primary = Color(0xFF99D2B8),
+    onPrimary = Color(0xFF152C20),
+    primaryContainer = Color(0xFF283E33),
+    onPrimaryContainer = Color(0xFFBBE7D0),
+    secondary = Color(0xFFCEBE9E),
+    tertiary = Color(0xFFC8B6DA),
+    secondaryContainer = Color(0xFF3B3429),
+    onSecondaryContainer = Color(0xFFF3E4C8),
+    tertiaryContainer = Color(0xFF363044),
+    onTertiaryContainer = Color(0xFFE2D2F0),
+    background = Color(0xFF151D19),
+    onBackground = Color(0xFFEDF5EF),
+    surface = Color(0xFF1E2923),
+    onSurface = Color(0xFFEDF5EF),
+    surfaceVariant = Color(0xFF2B4034),
+    onSurfaceVariant = Color(0xFFB8C9BE),
+    outline = Color(0xFF8FABA0),
+    outlineVariant = Color(0xFF36483D)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = IndigoLight,
+    primary = Color(0xFF28644E),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE8E8FF),
-    onPrimaryContainer = Color(0xFF25265B),
-    secondary = TealLight,
-    tertiary = VioletLight,
-    background = Color(0xFFF7F8FC),
-    onBackground = Color(0xFF171A2C),
-    surface = Color.White,
-    onSurface = Color(0xFF171A2C),
-    surfaceVariant = Color(0xFFEFF0F8),
-    onSurfaceVariant = Color(0xFF51566E),
-    outline = Color(0xFF777D96),
-    outlineVariant = Color(0xFFD9DCEB)
+    primaryContainer = Color(0xFFE0EFE5),
+    onPrimaryContainer = Color(0xFF174332),
+    secondary = Color(0xFF665537),
+    tertiary = Color(0xFF635274),
+    secondaryContainer = Color(0xFFF3ECDF),
+    onSecondaryContainer = Color(0xFF463721),
+    tertiaryContainer = Color(0xFFECE9F3),
+    onTertiaryContainer = Color(0xFF524263),
+    background = Color(0xFFF0F3EF),
+    onBackground = Color(0xFF182820),
+    surface = Color(0xFFFCFDFA),
+    onSurface = Color(0xFF182820),
+    surfaceVariant = Color(0xFFE3EFE7),
+    onSurfaceVariant = Color(0xFF53645A),
+    outline = Color(0xFF677E70),
+    outlineVariant = Color(0xFFDCE5DC)
 )
 
 private val LedgerShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp)
+    large = RoundedCornerShape(22.dp)
 )
 
 @Composable

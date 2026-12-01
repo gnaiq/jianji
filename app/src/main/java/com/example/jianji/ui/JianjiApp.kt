@@ -22,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDateTime
 import java.time.YearMonth
 import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.dp
 import com.example.jianji.data.*
 import timber.log.Timber
 import com.example.jianji.ui.components.AddTransactionDialog
@@ -45,7 +46,7 @@ enum class Tab(val label: String, val icon: ImageVector, val route: String) {
     STATISTICS("统计", Icons.Filled.BarChart, "statistics"),
     CATEGORIES("分类", Icons.Filled.Category, "categories"),
     HISTORY("历史", Icons.Filled.History, "history"),
-    CATEGORY_HISTORY("分类流水", Icons.Filled.History, "history/{category}/{type}/{start}/{end}"),
+    CATEGORY_HISTORY("分类流水", Icons.Filled.History, "statistics-history/{start}/{end}/{account}/{type}/{category}/{children}"),
     SETTINGS("设置", Icons.Filled.Settings, "settings"),
     CALENDAR("日历", Icons.Filled.DateRange, "calendar"),
     RECYCLE("回收站", Icons.Filled.DeleteSweep, "recycle"),
@@ -116,9 +117,14 @@ fun JianjiApp(
     var showAddCategoryQuick by remember { mutableStateOf(false) }
     var addCategoryQuickType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var budgetMonth by remember { mutableStateOf<YearMonth?>(null) }
-    var templateSaving by remember { mutableStateOf(false) }
-    fun openNewTransaction() {
+    var entryDate by remember { mutableStateOf<LocalDate?>(null) }
+    var entryTemplate by remember { mutableStateOf<QuickTemplate?>(null) }
+    var appliedTemplateId by remember { mutableStateOf<Long?>(null) }
+    fun openNewTransaction(date: LocalDate? = null, template: QuickTemplate? = null) {
         editingTransaction = null
+        entryDate = date
+        entryTemplate = template
+        appliedTemplateId = template?.id
         showAddDialog = true
     }
 
@@ -134,9 +140,10 @@ fun JianjiApp(
 
     val mainTabs = listOf(Tab.HOME, Tab.HISTORY, Tab.STATISTICS, Tab.SETTINGS)
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             if (mainTabs.any { it.route == currentRoute } || currentRoute == Tab.CATEGORY_HISTORY.route) {
-                NavigationBar {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     mainTabs.forEach { tab ->
                         NavigationBarItem(
                             selected = currentRoute == tab.route ||
@@ -152,6 +159,11 @@ fun JianjiApp(
                                     searchQuery = ""
                                 }
                             },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary
+                            ),
                             icon = { Icon(tab.icon, contentDescription = null) },
                             label = { Text(tab.label) }
                         )
@@ -164,7 +176,7 @@ fun JianjiApp(
                 !isSearching
             ) {
                 ExtendedFloatingActionButton(
-                    onClick = ::openNewTransaction,
+                    onClick = { openNewTransaction() },
                     text = { Text("记一笔") },
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -201,43 +213,18 @@ fun JianjiApp(
                     transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value,
                     onOpenCalendar = { navController.navigate(Tab.CALENDAR.route) },
                     onOpenBudget = { budgetMonth = month },
-                    onAddTransaction = ::openNewTransaction,
-                    templateSaving = templateSaving,
-                    onUseTemplate = useTemplate@{ template ->
-                        if (templateSaving) return@useTemplate
-                        templateSaving = true
-                        scope.launch {
-                            try {
-                                transactionVM.saveTransaction(
-                                    AppTransaction(
-                                        categoryId = template.categoryId,
-                                        amountCents = template.amountCents,
-                                        type = template.type,
-                                        description = template.description,
-                                        date = LocalDateTime.now(),
-                                        accountId = template.accountId
-                                    )
-                                )
-                                settingsVM.useTemplate(template.id)
-                                scope.launch { snackbarHostState.showSnackbar("已记一笔") }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Timber.w(e, "使用快捷模板失败")
-                                scope.launch { snackbarHostState.showSnackbar("模板记账失败，请检查模板设置") }
-                            } finally {
-                                templateSaving = false
-                            }
-                        }
-                    }
+                    onAddTransaction = { openNewTransaction() },
+                    onUseTemplate = { openNewTransaction(template = it) }
                 )
             }
             ledgerDestination(Tab.STATISTICS.route) {
                 StatisticsScreen(
                     transactionVM = transactionVM,
                     categories = categories,
-                    onOpenCategory = { categoryId, type, start, end ->
-                        navController.navigate("history/$categoryId/${type.name}/${start.toLocalDate()}/${end.toLocalDate()}")
+                    accounts = allAccounts,
+                    onOpenHistory = { start, end, account, type, category, includeChildren ->
+                        navController.navigate("statistics-history/$start/$end/${account ?: "all"}/" +
+                            "${type?.name ?: "cash"}/${category ?: "all"}/$includeChildren")
                     }
                 )
             }
@@ -262,12 +249,19 @@ fun JianjiApp(
                 ledgerDestination(destination.route) { entry ->
                     val args = entry.arguments
                     val categoryId = args?.getString("category")?.toLongOrNull()
-                    val initialFilters = remember(entry) {
-                        if (categoryId == null) SearchFilters() else SearchFilters(
-                            type = args?.getString("type")?.let(TransactionType::valueOf),
+                    val fromStatistics = destination == Tab.CATEGORY_HISTORY
+                    val initialFilters = remember(entry, categories) {
+                        if (!fromStatistics) SearchFilters() else SearchFilters(
+                            type = args?.getString("type")?.let { name ->
+                                TransactionType.entries.firstOrNull { it.name == name }
+                            },
                             startDate = args?.getString("start")?.let(LocalDate::parse)?.atStartOfDay(),
                             endDate = args?.getString("end")?.let(LocalDate::parse)?.atStartOfDay(),
-                            selectedCategories = setOf(categoryId)
+                            accountId = args?.getString("account")?.toLongOrNull(),
+                            selectedCategories = categoryId?.let {
+                                categories.statisticCategoryIds(it, args.getString("children") == "true")
+                            }.orEmpty(),
+                            cashFlowOnly = true
                         )
                     }
                     HistoryScreen(
@@ -279,7 +273,8 @@ fun JianjiApp(
                         onDeleteTransaction = ::deleteTransaction,
                         onOpenRecycle = { navController.navigate(Tab.RECYCLE.route) },
                         initialFilters = initialFilters,
-                        onAddTransaction = ::openNewTransaction,
+                        onAddTransaction = { openNewTransaction() },
+                        onBackToStatistics = if (fromStatistics) ({ navController.popBackStack(); Unit }) else null,
                         transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value
                     )
                 }
@@ -311,6 +306,8 @@ fun JianjiApp(
                     categories = categories,
                     accounts = allAccounts,
                     transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value,
+                    onAddForDate = { openNewTransaction(date = it) },
+                    onTransactionClick = { editingTransaction = it },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -355,6 +352,9 @@ fun JianjiApp(
                 AddTransactionDialog(
                     categories = categories,
                     editingTransaction = editing,
+                    initialDate = entryDate.takeIf { editing == null },
+                    initialTemplate = entryTemplate.takeIf { editing == null },
+                    onTemplateApplied = { appliedTemplateId = it.id },
                     templates = allTemplates,
                     accounts = allAccounts,
                     accountBalances = transactionVM.accountBalances.collectAsStateWithLifecycle().value,
@@ -367,6 +367,9 @@ fun JianjiApp(
                         if (!isSaving) {
                             showAddDialog = false
                             editingTransaction = null
+                            entryDate = null
+                            entryTemplate = null
+                            appliedTemplateId = null
                         }
                     },
                     onConfirm = { categoryId, amountCents, type, description, date, accountId, toAccountId, tagIds ->
@@ -389,6 +392,10 @@ fun JianjiApp(
                                     transactionVM.saveTransaction(tx, tagIds)
                                     showAddDialog = false
                                     editingTransaction = null
+                                    entryDate = null
+                                    entryTemplate = null
+                                    if (editing == null) appliedTemplateId?.let(settingsVM::useTemplate)
+                                    appliedTemplateId = null
                                     val message = if (editing == null) "已记一笔" else "已保存修改"
                                     scope.launch { snackbarHostState.showSnackbar(message) }
                                 } catch (e: CancellationException) {

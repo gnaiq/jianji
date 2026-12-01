@@ -20,6 +20,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.jianji.ui.components.BentoCard
+import com.example.jianji.ui.components.formatCurrencyCents
+import java.time.LocalDateTime
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,20 +50,22 @@ fun HistoryScreen(
     onOpenRecycle: () -> Unit = {},
     initialFilters: SearchFilters = SearchFilters(),
     onAddTransaction: () -> Unit = {},
-    transactionTagMap: Map<Long, List<Tag>> = emptyMap()
+    transactionTagMap: Map<Long, List<Tag>> = emptyMap(),
+    onBackToStatistics: (() -> Unit)? = null
 ) {
-    var query by remember { mutableStateOf("") }
-    var filters by remember(initialFilters) { mutableStateOf(initialFilters) }
-    var showFilters by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filters by rememberSaveable(initialFilters, stateSaver = historyFiltersSaver) { mutableStateOf(initialFilters) }
+    var showFilters by rememberSaveable { mutableStateOf(false) }
     var showStartPicker by remember { mutableStateOf(false) }
     var showEndPicker by remember { mutableStateOf(false) }
     // 金额区间用字符串中间态，避免非法输入直接崩；空串=不限制
-    var minAmountText by remember { mutableStateOf("") }
-    var maxAmountText by remember { mutableStateOf("") }
+    var minAmountText by rememberSaveable { mutableStateOf("") }
+    var maxAmountText by rememberSaveable { mutableStateOf("") }
 
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
-    var debouncedQuery by remember { mutableStateOf("") }
+    val today by transactionVM.today.collectAsStateWithLifecycle()
+    var debouncedQuery by remember { mutableStateOf(query) }
     LaunchedEffect(query) {
         if (query.isNotEmpty()) delay(250)
         debouncedQuery = query
@@ -66,7 +74,13 @@ fun HistoryScreen(
     val pages = remember(transactionVM, effectiveFilters) { transactionVM.pageHistory(effectiveFilters) }
     val transactions = pages.collectAsLazyPagingItems()
     val listState = rememberLazyListState()
-    LaunchedEffect(effectiveFilters) { listState.scrollToItem(0) }
+    var previousFilters by remember { mutableStateOf(effectiveFilters) }
+    LaunchedEffect(effectiveFilters) {
+        if (effectiveFilters != previousFilters) listState.scrollToItem(0)
+        previousFilters = effectiveFilters
+    }
+    val totalsFlow = remember(transactionVM, effectiveFilters) { transactionVM.observeHistoryTotals(effectiveFilters) }
+    val totals = key(effectiveFilters) { totalsFlow.collectAsStateWithLifecycle(initialValue = null).value }
 
     fun clearFilters() {
         filters = SearchFilters()
@@ -75,11 +89,18 @@ fun HistoryScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Text("历史", Modifier.padding(start = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleLarge)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("历史", style = MaterialTheme.typography.headlineMedium)
+            if (onBackToStatistics != null) TextButton(onClick = onBackToStatistics) { Text("返回统计") }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             placeholder = { Text("搜索描述或分类...") },
             leadingIcon = { Icon(Icons.Default.Search, "搜索") },
             singleLine = true,
@@ -97,16 +118,42 @@ fun HistoryScreen(
                 onClick = { showFilters = !showFilters },
                 label = { Text(if (showFilters) "收起筛选" else "筛选") }
             )
-            if (!effectiveFilters.isEmpty && transactions.loadState.refresh is LoadState.NotLoading) {
-                Text("${transactions.itemCount} 条", style = MaterialTheme.typography.labelMedium)
-            }
             Spacer(Modifier.weight(1f))
             if (!filters.isEmpty) TextButton(onClick = ::clearFilters) { Text("清除筛选") }
             IconButton(onClick = onOpenRecycle) { Icon(Icons.Default.DeleteSweep, "回收站") }
         }
 
+        if (onBackToStatistics == null) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                listOf(
+                    "今天" to today,
+                    "近 7 天" to today.minusDays(6),
+                    "本月" to today.withDayOfMonth(1)
+                ).forEach { (label, start) ->
+                    val end = today.plusDays(1).atStartOfDay()
+                    val selected = filters.startDate == start.atStartOfDay() && filters.endDate == end
+                    FilterChip(
+                        selected = selected,
+                        onClick = { filters = if (selected) filters.copy(startDate = null, endDate = null)
+                            else filters.copy(startDate = start.atStartOfDay(), endDate = end) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        totals?.let { summary ->
+            BentoCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text("${summary.count} 笔 · 支出 ${formatCurrencyCents(summary.expenseCents)} · 收入 ${formatCurrencyCents(summary.incomeCents)}",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
         if (!filters.isEmpty) {
-            val dateFormat = DateTimeFormatter.ofPattern("M月d日")
+            val dateFormat = DateTimeFormatter.ofPattern("yyyy/M/d")
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -121,13 +168,16 @@ fun HistoryScreen(
                     }
                     ActiveHistoryFilter(label) { filters = filters.copy(startDate = null, endDate = null) }
                 }
+                if (filters.cashFlowOnly && filters.type == null) {
+                    ActiveHistoryFilter("收支") { filters = filters.copy(cashFlowOnly = false) }
+                }
                 filters.type?.let { type ->
                     val label = when (type) {
                         TransactionType.INCOME -> "收入"
                         TransactionType.EXPENSE -> "支出"
                         TransactionType.TRANSFER -> "转账"
                     }
-                    ActiveHistoryFilter(label) { filters = filters.copy(type = null) }
+                    ActiveHistoryFilter(label) { filters = filters.copy(type = null, cashFlowOnly = false) }
                 }
                 filters.accountId?.let { id ->
                     ActiveHistoryFilter(accountMap[id]?.name ?: "账户") { filters = filters.copy(accountId = null) }
@@ -174,7 +224,7 @@ fun HistoryScreen(
                     ).forEach { (t, label) ->
                         FilterChip(
                             selected = filters.type == t,
-                            onClick = { filters = filters.copy(type = t) },
+                            onClick = { filters = filters.copy(type = t, cashFlowOnly = filters.cashFlowOnly && t != TransactionType.TRANSFER) },
                             label = { Text(label) }
                         )
                     }
@@ -417,3 +467,28 @@ private fun ActiveHistoryFilter(label: String, onRemove: () -> Unit) {
         trailingIcon = { Icon(Icons.Default.Close, "移除 $label", Modifier.size(16.dp)) }
     )
 }
+
+
+private val historyFiltersSaver = listSaver<SearchFilters, String>(
+    save = { filters ->
+        listOf(
+            filters.type?.name.orEmpty(), filters.accountId?.toString().orEmpty(),
+            filters.minAmount?.toString().orEmpty(), filters.maxAmount?.toString().orEmpty(),
+            filters.startDate?.toString().orEmpty(), filters.endDate?.toString().orEmpty(),
+            filters.selectedCategories.joinToString(","), filters.selectedTags.joinToString(","),
+            filters.cashFlowOnly.toString()
+        )
+    },
+    restore = { fields ->
+        SearchFilters(
+            type = fields[0].takeIf(String::isNotEmpty)?.let(TransactionType::valueOf),
+            accountId = fields[1].toLongOrNull(), minAmount = fields[2].toDoubleOrNull(),
+            maxAmount = fields[3].toDoubleOrNull(),
+            startDate = fields[4].takeIf(String::isNotEmpty)?.let(LocalDateTime::parse),
+            endDate = fields[5].takeIf(String::isNotEmpty)?.let(LocalDateTime::parse),
+            selectedCategories = fields[6].split(',').mapNotNull(String::toLongOrNull).toSet(),
+            selectedTags = fields[7].split(',').mapNotNull(String::toLongOrNull).toSet(),
+            cashFlowOnly = fields[8].toBoolean()
+        )
+    }
+)

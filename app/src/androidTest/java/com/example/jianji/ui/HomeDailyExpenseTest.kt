@@ -50,6 +50,8 @@ class HomeDailyExpenseTest {
             assertExpense("今日支出", 1200)
             runBlocking { dao.restoreTransaction(transactions.first().id) }
             assertExpense("今日支出", 3050)
+            runBlocking { dao.update(transactions.first().copy(amountCents = 1950)) }
+            assertExpense("今日支出", 3150)
             compose.onNodeWithText(today.format(DateTimeFormatter.ofPattern("M月d日"))).performClick()
             compose.onNodeWithText(yesterday.format(DateTimeFormatter.ofPattern("M/d"))).performClick()
             assertExpense("昨日支出", 1550)

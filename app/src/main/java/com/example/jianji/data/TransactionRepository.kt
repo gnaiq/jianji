@@ -17,8 +17,10 @@ class TransactionRepository(private val transactionDao: TransactionDao) {
     fun pageHistory(filters: SearchFilters) =
         Pager(PagingConfig(pageSize = 50, maxSize = 300)) { transactionDao.pageHistory(filters.toHistoryQuery()) }.flow
 
-    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime) =
-        transactionDao.observeAnnualExpenses(start, end)
+    fun observeHistoryTotals(filters: SearchFilters) = transactionDao.observeHistoryTotals(filters.toHistoryQuery(totals = true))
+
+    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime, accountId: Long?) =
+        transactionDao.observeAnnualExpenses(start, end, accountId)
 
     fun searchByText(text: String): Flow<List<Transaction>> = transactionDao.searchByText(text.toSearchPattern())
 
