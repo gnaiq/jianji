@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -32,6 +33,8 @@ import java.time.LocalDate
 import com.example.jianji.ui.viewmodel.*
 import com.example.jianji.data.Transaction as AppTransaction
 import org.koin.androidx.compose.koinViewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -176,7 +179,7 @@ fun JianjiApp(
             startDestination = Tab.HOME.route,
             modifier = Modifier.fillMaxSize().padding(innerPadding)
         ) {
-            composable(Tab.HOME.route) {
+            ledgerDestination(Tab.HOME.route) {
                 val today by transactionVM.today.collectAsStateWithLifecycle()
                 val month = YearMonth.from(today)
                 val budgetFlow = remember(month, budgetVM) { budgetVM.getMonthlyBudget(month) }
@@ -229,7 +232,7 @@ fun JianjiApp(
                     }
                 )
             }
-            composable(Tab.STATISTICS.route) {
+            ledgerDestination(Tab.STATISTICS.route) {
                 StatisticsScreen(
                     transactionVM = transactionVM,
                     categories = categories,
@@ -238,7 +241,7 @@ fun JianjiApp(
                     }
                 )
             }
-            composable(Tab.CATEGORIES.route) {
+            ledgerDestination(Tab.CATEGORIES.route) {
                 CategoryManagementScreen(
                     categories = categories,
                     onAddCategory = { name, icon, color, type ->
@@ -256,7 +259,7 @@ fun JianjiApp(
                 )
             }
             listOf(Tab.HISTORY, Tab.CATEGORY_HISTORY).forEach { destination ->
-                composable(destination.route) { entry ->
+                ledgerDestination(destination.route) { entry ->
                     val args = entry.arguments
                     val categoryId = args?.getString("category")?.toLongOrNull()
                     val initialFilters = remember(entry) {
@@ -281,7 +284,7 @@ fun JianjiApp(
                     )
                 }
             }
-            composable(Tab.SETTINGS.route) {
+            ledgerDestination(Tab.SETTINGS.route) {
                 SettingsScreen(
                     categories = categories,
                     accounts = allAccounts,
@@ -302,7 +305,7 @@ fun JianjiApp(
                     onOpenCategories = { navController.navigate(Tab.CATEGORIES.route) }
                 )
             }
-            composable(Tab.CALENDAR.route) {
+            ledgerDestination(Tab.CALENDAR.route) {
                 CalendarScreen(
                     transactionVM = transactionVM,
                     categories = categories,
@@ -311,14 +314,14 @@ fun JianjiApp(
                     onBack = { navController.popBackStack() }
                 )
             }
-            composable(Tab.RECYCLE.route) {
+            ledgerDestination(Tab.RECYCLE.route) {
                 RecycleBinScreen(
                     transactionVM = transactionVM,
                     categories = categories,
                     onBack = { navController.popBackStack() }
                 )
             }
-            composable(Tab.TAGS.route) {
+            ledgerDestination(Tab.TAGS.route) {
                 TagsScreen(
                     tagVM = tagVM,
                     onBack = { navController.popBackStack() }
@@ -431,6 +434,18 @@ fun JianjiApp(
                 },
                 onDismiss = { showAddCategoryQuick = false }
             )
+        }
+    }
+}
+
+private fun NavGraphBuilder.ledgerDestination(
+    route: String,
+    content: @Composable (NavBackStackEntry) -> Unit
+) {
+    composable(route) { entry ->
+        // Navigation Compose 2.7 provides the older Compose UI local.
+        CompositionLocalProvider(LocalLifecycleOwner provides entry) {
+            content(entry)
         }
     }
 }

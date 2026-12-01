@@ -1,6 +1,7 @@
 package com.example.jianji
 
 import android.os.Bundle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.example.jianji.data.RecurringTransactionProcessor
 import kotlinx.coroutines.CancellationException
@@ -99,13 +100,16 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     when (ledgerReady?.isSuccess) {
-                        true -> JianjiApp(
-                            darkMode = darkMode,
-                            onDarkModeChange = { mode ->
-                                darkMode = mode
-                                AppPrefs.setDarkMode(ctx, mode)
-                            }
-                        )
+                        // Compose UI 1.6 does not provide the Lifecycle 2.8 composition local.
+                        true -> CompositionLocalProvider(LocalLifecycleOwner provides this@MainActivity) {
+                            JianjiApp(
+                                darkMode = darkMode,
+                                onDarkModeChange = { mode ->
+                                    darkMode = mode
+                                    AppPrefs.setDarkMode(ctx, mode)
+                                }
+                            )
+                        }
                         else -> Column(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
