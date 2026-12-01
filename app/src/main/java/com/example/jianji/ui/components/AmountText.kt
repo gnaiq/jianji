@@ -24,6 +24,12 @@ fun formatAmount(amount: Double): String {
 fun formatCurrency(amount: Double): String =
     if (amount < 0 && amount.isFinite()) "−¥${formatAmount(-amount)}" else "¥${formatAmount(amount)}"
 
+fun formatCurrencyCents(cents: Long): String {
+    val value = BigDecimal.valueOf(cents, 2)
+    val prefix = if (value.signum() < 0) "−¥" else "¥"
+    return prefix + amountFormatLocal.get()!!.format(value.abs())
+}
+
 fun formatTransactionAmount(cents: Long, type: TransactionType): String {
     val prefix = when (type) {
         TransactionType.INCOME -> "+¥"

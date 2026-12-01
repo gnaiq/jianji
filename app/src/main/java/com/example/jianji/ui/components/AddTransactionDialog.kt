@@ -1,6 +1,9 @@
 package com.example.jianji.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,9 +35,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -44,11 +51,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.jianji.data.*
 import com.example.jianji.core.common.MoneyExpression
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.util.Calendar
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AddTransactionDialog(
     categories: List<Category>,
@@ -94,7 +103,7 @@ fun AddTransactionDialog(
     val ct = if (selectedType == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
     val filteredCategories = categories.filter { it.type == ct }
     val filteredTemplates = templates.filter { it.type == selectedType }
-    val selectedCategory = categories.find { it.id == selectedCategoryId }
+    val selectedCategory = filteredCategories.find { it.id == selectedCategoryId }
     val transferCategory = categories.firstOrNull { it.isSystem }
     // 高频分类：按交易笔数降序（有历史数据）；若无则回退到 sortOrder 前 6
     val topCategories = remember(filteredCategories, topCategoryIds, selectedType) {
@@ -108,20 +117,31 @@ fun AddTransactionDialog(
     }
     val calculatedAmount = remember(amount) { MoneyExpression.evaluate(amount) }
     val amountCents = calculatedAmount?.let(MoneyExpression::toCents)
-    val isAmountError = amount.isNotBlank() && amountCents == null
-    val hasRequiredFields = if (selectedType == TransactionType.TRANSFER) {
-        selectedAccountId != null && selectedToAccountId != null &&
-            selectedAccountId != selectedToAccountId && transferCategory != null
-    } else {
-        selectedCategory != null
+    val isTransfer = selectedType == TransactionType.TRANSFER
+    var submitAttempted by remember { mutableStateOf(false) }
+    val amountError = when {
+        amount.isBlank() && submitAttempted -> "请输入金额"
+        amount.isNotBlank() && amountCents == null -> "请输入 0.01 到 99,999,999.99 元之间的有效金额"
+        else -> null
     }
-    val isValid = hasRequiredFields && amountCents != null && selectedTagIds != null && !isSaving
+    val categoryId = if (isTransfer) transferCategory?.id else selectedCategory?.id
+    val transferIssue = if (isTransfer) {
+        when {
+            accounts.size < 2 -> "转账需要至少两个账户，请先在账户管理中添加"
+            selectedAccountId != null && selectedAccountId == selectedToAccountId -> "转出和转入账户须不同"
+            accounts.none { it.id == selectedAccountId } -> "请选择转出账户"
+            accounts.none { it.id == selectedToAccountId } -> "请选择转入账户"
+            transferCategory == null -> "转账分类不可用，请重新打开账本"
+            else -> null
+        }
+    } else null
+    val showTransferIssue = submitAttempted || accounts.size < 2 ||
+        (selectedAccountId != null && selectedAccountId == selectedToAccountId)
 
     val context = LocalContext.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     // 动态计算器键盘：点击 🧮 时弹出（v2 §5.2 渐进披露，不再常驻遮挡描述框）
     var showCalculator by remember { mutableStateOf(false) }
-    // 更多选项折叠状态（v2 §5.4 / B-4）：日期/标签/描述默认收起
+    // 更多选项折叠状态（v2 §5.4 / B-4）：时间、标签和备注默认收起
     var showMore by remember { mutableStateOf(false) }
 
     // 全屏表单：用 Dialog 取代 ModalBottomSheet，消除底部弹层上方 scrim 区域；
@@ -130,6 +150,21 @@ fun AddTransactionDialog(
         onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val amountFocus = remember { FocusRequester() }
+        val categoryPosition = remember { BringIntoViewRequester() }
+        val transferPosition = remember { BringIntoViewRequester() }
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val windowInfo = LocalWindowInfo.current
+        val scope = rememberCoroutineScope()
+        LaunchedEffect(editingTransaction?.id) {
+            if (editingTransaction == null) {
+                snapshotFlow { windowInfo.isWindowFocused }.first { it }
+                amountFocus.requestFocus()
+                withFrameNanos { }
+                keyboardController?.show()
+            }
+        }
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
@@ -186,10 +221,12 @@ fun AddTransactionDialog(
                         if (it.length <= 16 && (it.isEmpty() || it.matches(Regex("^[0-9.]*$")))) amount = it
                     },
                     label = { Text("金额") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(amountFocus).testTag("transaction-amount"),
+                    enabled = !isSaving,
                     singleLine = true,
                     prefix = { Text("¥") },
-                    isError = isAmountError,
+                    isError = amountError != null,
+                    supportingText = amountError?.let { error -> { Text(error) } },
                     textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.Start, fontFeatureSettings = AMOUNT_FONT_FEATURES),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
@@ -205,16 +242,6 @@ fun AddTransactionDialog(
                         }
                     }
                 )
-
-                // 金额格式错误提示
-                if (isAmountError) {
-                    Text(
-                        "请输入 0.01 到 99,999,999.99 元之间的有效金额",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
 
                 // 快捷模板
                 if (filteredTemplates.isNotEmpty()) {
@@ -266,8 +293,12 @@ fun AddTransactionDialog(
                 }
 
                 // 分类选择（转账无需分类）——v2 §5.3 高频 Chip + 更多
-                if (selectedType != TransactionType.TRANSFER) {
-                    Text("分类", style = MaterialTheme.typography.titleSmall)
+                if (!isTransfer) {
+                    Text(
+                        selectedCategory?.let { "分类 · ${it.name}" } ?: "分类",
+                        modifier = Modifier.bringIntoViewRequester(categoryPosition),
+                        style = MaterialTheme.typography.titleSmall
+                    )
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -294,20 +325,28 @@ fun AddTransactionDialog(
                     }
                 }
 
+                if (!isTransfer && submitAttempted && categoryId == null) {
+                    Text("请选择分类", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
                 // 账户选择
-                if (selectedType == TransactionType.TRANSFER) {
-                    if (accounts.size < 2) {
-                        Text("转账需要至少两个账户，请先在「设置 → 账户管理」中添加",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error)
-                    } else {
-                        TransferAccountPicker("转出账户", selectedAccountId, accounts, accountBalances) { selectedAccountId = it }
-                        TransferAccountPicker("转入账户", selectedToAccountId, accounts, accountBalances) { selectedToAccountId = it }
+                if (isTransfer) {
+                    Column(
+                        Modifier.fillMaxWidth().bringIntoViewRequester(transferPosition),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (accounts.size >= 2) {
+                            TransferAccountPicker("转出账户", selectedAccountId, accounts, accountBalances) { selectedAccountId = it }
+                            TransferAccountPicker("转入账户", selectedToAccountId, accounts, accountBalances) { selectedToAccountId = it }
+                        }
+                        transferIssue?.takeIf { showTransferIssue }?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 } else if (accounts.isNotEmpty()) {
                     var showAccountPicker by remember { mutableStateOf(false) }
                     val selectedAccount = accounts.find { it.id == selectedAccountId }
-                        ?: accounts.firstOrNull { it.isDefault }
+                        ?: accounts.firstOrNull { editingTransaction == null && it.isDefault }
 
                     OutlinedCard(
                         onClick = { showAccountPicker = true },
@@ -322,7 +361,7 @@ fun AddTransactionDialog(
                             Text("账户", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Column(Modifier.weight(2f), horizontalAlignment = Alignment.End) {
                                 Text(
-                                    "${selectedAccount?.icon ?: "💳"} ${selectedAccount?.name ?: "选择账户"}",
+                                    "${selectedAccount?.icon ?: "💳"} ${selectedAccount?.name ?: "未指定账户"}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.End
                                 )
@@ -382,11 +421,41 @@ fun AddTransactionDialog(
                     }
                 }
 
-                // 「更多选项」折叠区：日期、标签、描述默认收起
+                val day = selectedDate.toLocalDate()
+                val today = LocalDate.now()
+                val dateLabel = when (day) {
+                    today -> "今天"
+                    today.minusDays(1) -> "昨天"
+                    else -> day.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                }
+                OutlinedCard(
+                    onClick = {
+                        keyboardController?.hide()
+                        android.app.DatePickerDialog(
+                            context,
+                            { _, y, m, d -> selectedDate = LocalDate.of(y, m + 1, d).atTime(selectedDate.toLocalTime()) },
+                            day.year,
+                            day.monthValue - 1,
+                            day.dayOfMonth
+                        ).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("日期", style = MaterialTheme.typography.bodyMedium)
+                        Text(dateLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+
+                // 「更多选项」折叠区：时间、标签和备注默认收起
                 TextButton(
                     onClick = { showMore = !showMore },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(if (showMore) "收起更多选项 ▲" else "更多选项（日期 / 标签 / 备注）▼") }
+                ) { Text(if (showMore) "收起更多选项 ▲" else "更多选项（时间 / 标签 / 备注）▼") }
 
                 if (showMore) {
                 // 标签多选
@@ -422,60 +491,26 @@ fun AddTransactionDialog(
                     )
                 }
 
-                // 日期时间选择
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            Calendar.getInstance().apply {
-                                set(selectedDate.year, selectedDate.monthValue - 1, selectedDate.dayOfMonth)
-                            }.let { cal ->
-                                android.app.DatePickerDialog(context,
-                                    { _, y, m, d ->
-                                        selectedDate = selectedDate.withYear(y).withMonth(m + 1).withDayOfMonth(d)
-                                    },
-                                    cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)
-                                ).show()
-                            }
-                        },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                OutlinedCard(
+                    onClick = {
+                        keyboardController?.hide()
+                        android.app.TimePickerDialog(
+                            context,
+                            { _, h, m -> selectedDate = selectedDate.withHour(h).withMinute(m).withSecond(0).withNano(0) },
+                            selectedDate.hour,
+                            selectedDate.minute,
+                            true
+                        ).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("日期", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(selectedDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
-                                style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
-                            Calendar.getInstance().apply {
-                                set(Calendar.HOUR_OF_DAY, selectedDate.hour)
-                                set(Calendar.MINUTE, selectedDate.minute)
-                            }.let { cal ->
-                                android.app.TimePickerDialog(context,
-                                    { _, h, m ->
-                                        selectedDate = selectedDate.withHour(h).withMinute(m).withSecond(0).withNano(0)
-                                    },
-                                    cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), true
-                                ).show()
-                            }
-                        },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("时间", style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(selectedDate.format(DateTimeFormatter.ofPattern("HH:mm")),
-                                style = MaterialTheme.typography.bodyLarge)
-                        }
+                        Text("时间", style = MaterialTheme.typography.bodyMedium)
+                        Text(selectedDate.format(DateTimeFormatter.ofPattern("HH:mm")), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
 
@@ -512,17 +547,29 @@ fun AddTransactionDialog(
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
-                        if (!isValid) return@Button
-                        val categoryId = if (selectedType == TransactionType.TRANSFER)
-                            transferCategory?.id ?: 0L else (selectedCategory?.id ?: 0L)
-                        onConfirm(
-                            categoryId, requireNotNull(amountCents), selectedType, description,
-                            selectedDate.withNano(0), selectedAccountId,
-                            if (selectedType == TransactionType.TRANSFER) selectedToAccountId else null,
-                            requireNotNull(selectedTagIds).toList()
-                        )
+                        submitAttempted = true
+                        val tagIds = selectedTagIds ?: return@Button
+                        when {
+                            amountCents == null -> {
+                                amountFocus.requestFocus()
+                                keyboardController?.show()
+                            }
+                            transferIssue != null -> {
+                                keyboardController?.hide()
+                                scope.launch { transferPosition.bringIntoView() }
+                            }
+                            categoryId == null -> {
+                                keyboardController?.hide()
+                                scope.launch { categoryPosition.bringIntoView() }
+                            }
+                            else -> onConfirm(
+                                categoryId, amountCents, selectedType, description,
+                                selectedDate.withNano(0), selectedAccountId,
+                                selectedToAccountId.takeIf { isTransfer }, tagIds.toList()
+                            )
+                        }
                     },
-                    enabled = isValid,
+                    enabled = !isSaving && selectedTagIds != null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                 ) { Text(if (isSaving) "正在保存…" else if (editingTransaction != null) "保存修改" else "保存", style = MaterialTheme.typography.titleMedium) }
                 Spacer(Modifier.height(16.dp))
@@ -654,18 +701,23 @@ private fun TransferAccountPicker(
 ) {
     var show by remember { mutableStateOf(false) }
     val sel = accounts.find { it.id == selectedId }
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable { show = true },
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    OutlinedCard(onClick = { show = true }, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("${sel?.icon ?: "💳"} ${sel?.name ?: label}  ${sel?.id?.let { "¥%.2f".format(accountBalances[it] ?: 0.0) } ?: ""}",
-                style = MaterialTheme.typography.bodyLarge)
-            Text("选择 >", style = MaterialTheme.typography.labelSmall)
+            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                Text(sel?.name ?: "请选择", textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium)
+                sel?.let {
+                    Text(
+                        formatCurrency(accountBalances[it.id] ?: 0.0),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
     if (show) {

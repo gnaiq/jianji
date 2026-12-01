@@ -34,7 +34,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import com.example.jianji.ui.components.SwipeToDeleteItem
 import com.example.jianji.ui.components.SummaryCard
+import com.example.jianji.ui.components.AMOUNT_FONT_FEATURES
 import com.example.jianji.ui.components.formatCurrency
+import com.example.jianji.ui.components.formatCurrencyCents
 import com.example.jianji.ui.components.formatTransactionAmount
 import com.example.jianji.ui.theme.LocalLedgerColors
 import java.time.LocalDate
@@ -83,7 +85,11 @@ fun HomeScreen(
             }
         }.value
     }
-    val displayTransactions = if (activeSearch != null) searchResults.orEmpty() else byDate[selectedDate].orEmpty()
+    val selectedDayTransactions = byDate[selectedDate].orEmpty()
+    val displayTransactions = if (activeSearch != null) searchResults.orEmpty() else selectedDayTransactions
+    val selectedDayExpense = remember(recent, selectedDate) {
+        recent?.let { selectedDayTransactions.sumCentsByType(TransactionType.EXPENSE) }
+    }
     val isLoading = if (isSearching) {
         activeSearch != null && searchResults == null
     } else {
@@ -158,6 +164,19 @@ fun HomeScreen(
                         }
                         IconButton(onClick = onOpenCalendar) { Icon(Icons.Default.DateRange, "打开月历") }
                     }
+                }
+                if (!isSearching) {
+                    val expenseLabel = when (selectedDate) {
+                        today -> "今日支出"
+                        today.minusDays(1) -> "昨日支出"
+                        else -> "${selectedDate.format(DateTimeFormatter.ofPattern("M月d日"))}支出"
+                    }
+                    val expenseValue = selectedDayExpense?.let(::formatCurrencyCents) ?: "读取中…"
+                    Text(
+                        text = "$expenseLabel $expenseValue",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = AMOUNT_FONT_FEATURES),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (!isSearching && showDates) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -28,5 +28,8 @@ internal fun TransactionViewModel.collectTransactionsInRangeOrNull(
     flow.collectAsStateWithLifecycle(initialValue = null).value
 }
 
+internal fun List<Transaction>.sumCentsByType(type: TransactionType): Long =
+    sumOf { if (it.type == type && it.deletedAt == null) it.amountCents else 0L }
+
 internal fun List<Transaction>.sumByType(type: TransactionType): Double =
-    sumOf { if (it.type == type) it.amountCents else 0L } / 100.0
+    sumCentsByType(type) / 100.0
