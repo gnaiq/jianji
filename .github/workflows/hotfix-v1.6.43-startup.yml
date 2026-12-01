@@ -1,0 +1,159 @@
+name: Verify and publish v1.6.43 startup fix
+on:
+  push:
+    branches: [hotfix/v1.6.43-startup-20261201]
+permissions:
+  contents: read
+env:
+  SOURCE_COMMIT: cbe99d85cc560a6d29a9dabfd67141477e83b08d
+  EXPECTED_CERT: a444e6eccb369795d401b263108eb19433c98314d11727b448b7057b41f52af6
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build, test and verify APK signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_FILE: release.keystore
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          umask 077
+          trap 'rm -f app/release.keystore' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          bash gradlew :app:assembleRelease :app:testDebugUnitTest
+          signer="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          apk=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          certificate() {
+            "$signer" verify --print-certs "$1" |
+              awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest: / { print tolower($2) }' |
+              sort -u
+          }
+          if [ "$(certificate "$apk")" = "$EXPECTED_CERT" ]; then
+            cp "$apk" jianji-v1.6.43.apk
+          else
+            "$signer" sign --ks app/release.keystore --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass env:KEY_STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out jianji-v1.6.43.apk "$apk"
+          fi
+          test "$(certificate jianji-v1.6.43.apk)" = "$EXPECTED_CERT"
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging jianji-v1.6.43.apk > /tmp/jianji-release-badging
+          grep -F "package: name='com.example.jianji' versionCode='73' versionName='1.6.43'" /tmp/jianji-release-badging
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-signed-apk
+          path: jianji-v1.6.43.apk
+          if-no-files-found: error
+          compression-level: 0
+  startup:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 34]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-signed-apk
+      - name: Download previous releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.6.41 --repo "$GITHUB_REPOSITORY" --pattern 'jianji-v1.6.41.apk'
+          gh release download v1.6.42 --repo "$GITHUB_REPOSITORY" --pattern 'jianji-v1.6.42.apk'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare startup probe
+        run: |
+          cat > startup.sh <<'SCRIPT'
+          set -euo pipefail
+          pkg=com.example.jianji
+          launch() { adb shell am start -W -n "$pkg/.MainActivity"; }
+          assert_home() {
+            scenario="$1"
+            expected="$2"
+            echo "::group::$scenario"
+            adb shell am force-stop "$pkg"
+            adb logcat -c
+            launch
+            found=0
+            for attempt in $(seq 1 5); do
+              sleep 2
+              adb shell uiautomator dump /sdcard/jianji-window.xml || true
+              adb shell cat /sdcard/jianji-window.xml > jianji-window.xml || true
+              if grep -Fq '上次启动崩溃信息' jianji-window.xml; then
+                adb shell input keyevent KEYCODE_BACK
+                continue
+              fi
+              if grep -Fq "$expected" jianji-window.xml; then
+                found=1
+                break
+              fi
+            done
+            adb logcat -d -b crash > jianji-crash.log
+            cat jianji-crash.log
+            if grep -Fq "Process: $pkg," jianji-crash.log || [ "$found" -ne 1 ]; then
+              echo "::error::$scenario failed to reach home safely"
+              adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+              return 1
+            fi
+            adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*com\.example\.jianji/\.MainActivity'
+            echo "$scenario reached home without a fatal exception"
+            echo "::endgroup::"
+          }
+          adb install jianji-v1.6.43.apk
+          assert_home fresh-v43 今日流水
+          adb uninstall "$pkg"
+          adb install jianji-v1.6.41.apk
+          assert_home baseline-v41 今日交易
+          adb shell am force-stop "$pkg"
+          adb install -r jianji-v1.6.42.apk
+          launch || true
+          sleep 4
+          adb shell am force-stop "$pkg"
+          adb install -r jianji-v1.6.43.apk
+          assert_home upgrade-v41-v42-v43 今日流水
+          SCRIPT
+      - name: Verify launcher and upgrade on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash startup.sh
+  publish:
+    needs: [build, startup]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-signed-apk
+      - name: Publish the APK verified by emulator tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$SOURCE_COMMIT"
+          gh release create v1.6.43 jianji-v1.6.43.apk --repo "$GITHUB_REPOSITORY" --target "$SOURCE_COMMIT" \
+            --title v1.6.43 --notes '修复 v1.6.42 首次安装和覆盖升级后的启动闪退。可直接覆盖安装，保留本机账本。'
