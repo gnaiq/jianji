@@ -53,6 +53,7 @@ import com.example.jianji.data.*
 import com.example.jianji.core.common.MoneyExpression
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -73,15 +74,18 @@ fun AddTransactionDialog(
     onDismiss: () -> Unit,
     onRequestAddCategory: (TransactionType) -> Unit = {},
     topCategoryIds: Map<TransactionType, List<Long>> = emptyMap(),
+    initialDate: LocalDate? = null,
+    initialTemplate: QuickTemplate? = null,
+    onTemplateApplied: (QuickTemplate) -> Unit = {},
     onConfirm: (categoryId: Long, amountCents: Long, type: TransactionType, description: String, date: LocalDateTime, accountId: Long?, toAccountId: Long?, tagIds: List<Long>) -> Unit
 ) {
-    var selectedType by remember { mutableStateOf(editingTransaction?.type ?: TransactionType.EXPENSE) }
-    var selectedCategoryId by remember { mutableStateOf<Long?>(editingTransaction?.categoryId) }
-    var selectedAccountId by remember { mutableStateOf<Long?>(editingTransaction?.accountId) }
+    var selectedType by remember { mutableStateOf(editingTransaction?.type ?: initialTemplate?.type ?: TransactionType.EXPENSE) }
+    var selectedCategoryId by remember { mutableStateOf(editingTransaction?.categoryId ?: initialTemplate?.categoryId) }
+    var selectedAccountId by remember { mutableStateOf(editingTransaction?.accountId ?: initialTemplate?.accountId) }
     var selectedToAccountId by remember { mutableStateOf<Long?>(editingTransaction?.toAccountId) }
-    var amount by remember { mutableStateOf(editingTransaction?.amountCents?.let(MoneyExpression::formatCents) ?: "") }
-    var description by remember { mutableStateOf(editingTransaction?.description ?: "") }
-    var selectedDate by remember { mutableStateOf(editingTransaction?.date ?: LocalDateTime.now()) }
+    var amount by remember { mutableStateOf((editingTransaction?.amountCents ?: initialTemplate?.amountCents)?.let(MoneyExpression::formatCents) ?: "") }
+    var description by remember { mutableStateOf(editingTransaction?.description ?: initialTemplate?.description.orEmpty()) }
+    var selectedDate by remember { mutableStateOf(editingTransaction?.date ?: initialDate?.atTime(LocalTime.now()) ?: LocalDateTime.now()) }
     var showCategoryPicker by remember { mutableStateOf(false) }
     // §6 标签多选
     var selectedTagIds by remember { mutableStateOf(initialTagIds?.toSet()) }
@@ -225,6 +229,12 @@ fun AddTransactionDialog(
                     enabled = !isSaving,
                     singleLine = true,
                     prefix = { Text("¥") },
+                    shape = MaterialTheme.shapes.large,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        errorContainerColor = MaterialTheme.colorScheme.surface
+                    ),
                     isError = amountError != null,
                     supportingText = amountError?.let { error -> { Text(error) } },
                     textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.Start, fontFeatureSettings = AMOUNT_FONT_FEATURES),
@@ -259,6 +269,7 @@ fun AddTransactionDialog(
                                     amount = MoneyExpression.formatCents(template.amountCents)
                                     description = template.description
                                     selectedAccountId = template.accountId
+                                    onTemplateApplied(template)
                                 },
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)

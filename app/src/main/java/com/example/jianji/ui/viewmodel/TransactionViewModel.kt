@@ -31,8 +31,10 @@ class TransactionViewModel(
 
     fun pageHistory(filters: SearchFilters) = transactionRepository.pageHistory(filters)
 
-    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime) =
-        transactionRepository.observeAnnualExpenses(start, end)
+    fun observeHistoryTotals(filters: SearchFilters) = transactionRepository.observeHistoryTotals(filters)
+
+    fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime, accountId: Long?) =
+        transactionRepository.observeAnnualExpenses(start, end, accountId)
 
     val today = currentDayFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LocalDate.now())

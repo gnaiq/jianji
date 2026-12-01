@@ -23,7 +23,8 @@ class TransferValidationTest {
         // 其余为测试不需要的桩
         override fun pageHistory(query: androidx.sqlite.db.SupportSQLiteQuery): androidx.paging.PagingSource<Int, Transaction> =
             error("not used")
-        override fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime): Flow<List<AnnualExpense>> = emptyFlow()
+        override fun observeHistoryTotals(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<HistoryTotals> = emptyFlow()
+        override fun observeAnnualExpenses(start: LocalDateTime, end: LocalDateTime, accountId: Long?): Flow<List<AnnualExpense>> = emptyFlow()
         override fun searchByText(pattern: String): Flow<List<Transaction>> = emptyFlow()
         override suspend fun softDeleteById(id: Long, deletedAt: LocalDateTime) {}
         override fun observeHasTransactions(): Flow<Boolean> = emptyFlow()

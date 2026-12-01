@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -25,7 +26,11 @@ import com.example.jianji.data.Category
 import com.example.jianji.data.Account
 import com.example.jianji.data.Tag
 import com.example.jianji.ui.components.TransactionItemCard
-import com.example.jianji.ui.theme.LocalLedgerColors
+import com.example.jianji.ui.components.BentoCard
+import com.example.jianji.ui.components.formatCurrencyCents
+import com.example.jianji.data.Transaction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.example.jianji.data.TransactionType
 import java.time.LocalDate
 import java.time.YearMonth
@@ -39,6 +44,8 @@ fun CalendarScreen(
     categories: List<Category> = emptyList(),
     accounts: List<Account> = emptyList(),
     transactionTagMap: Map<Long, List<Tag>> = emptyMap(),
+    onAddForDate: ((LocalDate) -> Unit)? = null,
+    onTransactionClick: ((Transaction) -> Unit)? = null,
     onBack: () -> Unit = {}
 ) {
     var month by remember { mutableStateOf(YearMonth.now()) }
@@ -70,7 +77,7 @@ fun CalendarScreen(
 
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.fillMaxWidth()) {
-            listOf("日", "一", "二", "三", "四", "五", "六").forEach {
+            listOf("一", "二", "三", "四", "五", "六", "日").forEach {
                 Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
@@ -79,7 +86,7 @@ fun CalendarScreen(
         Spacer(Modifier.height(8.dp))
 
         val firstDay = month.atDay(1)
-        val leading = (firstDay.dayOfWeek.value % 7) // 周日=0
+        val leading = firstDay.dayOfWeek.value - 1
         val daysInMonth = month.lengthOfMonth()
         val totalCells = ((leading + daysInMonth + 6) / 7) * 7
 
@@ -94,35 +101,29 @@ fun CalendarScreen(
                 if (day in 1..daysInMonth) {
                     val date = month.atDay(day)
                     val dayTx = txByDay[date] ?: emptyList()
-                    val expense = dayTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents } / 100.0
-                    val income = dayTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents } / 100.0
                     val isToday = date == LocalDate.now()
                     Column(
                         modifier = Modifier
-                            .aspectRatio(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(
                                 if (isToday) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surface
                             )
+                            .semantics { contentDescription = if (dayTx.isEmpty()) "$date，无流水" else "$date，${dayTx.size} 笔流水" }
                             .clickable { selectedDay = date }
                             .padding(4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
                         Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium)
-                        if (dayTx.isNotEmpty()) {
-                            if (expense > 0) Text(
-                                "-%.0f".format(expense), style = MaterialTheme.typography.labelSmall,
-                                color = LocalLedgerColors.current.expense
-                            )
-                            if (income > 0) Text(
-                                "+%.0f".format(income), style = MaterialTheme.typography.labelSmall,
-                                color = LocalLedgerColors.current.income
-                            )
-                        }
+                        if (dayTx.isNotEmpty()) Box(
+                            Modifier.padding(top = 3.dp).size(5.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        )
                     }
                 } else {
-                    Box(Modifier.aspectRatio(1f))
+                    Box(Modifier.height(48.dp))
                 }
             }
         }
@@ -139,6 +140,14 @@ fun CalendarScreen(
                 Text(day.format(DateTimeFormatter.ofPattern("M 月 d 日")),
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
+                BentoCard {
+                    Text("当天支出 ${formatCurrencyCents(dayTx.sumCentsByType(TransactionType.EXPENSE))}",
+                        style = MaterialTheme.typography.titleMedium)
+                    if (onAddForDate != null && day <= LocalDate.now()) {
+                        Button(onClick = { onAddForDate(day) }) { Text("记在这一天") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 if (dayTx.isEmpty()) {
                     Text("当日无交易", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                 } else {
@@ -148,7 +157,8 @@ fun CalendarScreen(
                             category = categoryMap[tx.categoryId],
                             accountName = accountMap[tx.accountId]?.name,
                             toAccountName = accountMap[tx.toAccountId]?.name,
-                            tags = transactionTagMap[tx.id].orEmpty()
+                            tags = transactionTagMap[tx.id].orEmpty(),
+                            onClick = onTransactionClick?.let { edit -> { edit(tx) } }
                         )
                         HorizontalDivider()
                     }
