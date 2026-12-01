@@ -54,7 +54,7 @@ class StatisticsDrilldownTest {
             compose.onNodeWithText(totals).assertIsDisplayed()
             compose.onNodeWithText("返回统计").performClick()
             awaitText(selectedPoint)
-            compose.onNodeWithText(selectedPoint).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("查看流水").assertIsDisplayed()
         } finally {
             runBlocking { entries.forEach { dao.delete(it) } }
         }

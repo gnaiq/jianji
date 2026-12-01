@@ -75,9 +75,12 @@ internal fun StatisticsScreen(
     var point by rememberSaveable(period, range.start.toEpochDay(), activeAccountId, type) { mutableStateOf<Long?>(null) }
     val active = buckets.firstOrNull { it.start.toEpochDay() == point } ?: buckets.maxByOrNull { it.cents }
     val measure = if (type == TransactionType.EXPENSE) "支出" else "收入"
+    val scrollState = rememberScrollState()
+    // Keep the restored offset until the data-backed content can be measured.
+    val scrollModifier = if (rows == null) Modifier else Modifier.verticalScroll(scrollState)
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+        Modifier.fillMaxSize().then(scrollModifier).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
