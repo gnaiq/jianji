@@ -10,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -35,17 +37,32 @@ internal fun LedgerEntryDateDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val today = LocalDate.now()
     var day by rememberSaveable { mutableStateOf(initial.toLocalDate().toString()) }
     var time by rememberSaveable { mutableStateOf(initial.format(entryTimeFormat)) }
     var attempted by rememberSaveable { mutableStateOf(false) }
+    fun clearInputFocus() {
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
+    fun dismiss() {
+        clearInputFocus()
+        onDismiss()
+    }
     fun apply(date: String) {
         val value = parseEntryDateTime(date, time, initial)
-        if (value == null) attempted = true else onApply(value)
+        if (value == null) {
+            attempted = true
+        } else {
+            clearInputFocus()
+            onApply(value)
+        }
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismiss,
         modifier = Modifier.ledgerRefresh(Unit),
         title = { Text("选择记账日期和时间") },
         shape = MaterialTheme.shapes.large,
@@ -95,6 +112,6 @@ internal fun LedgerEntryDateDialog(
             }
         },
         confirmButton = { LedgerButton(onClick = { apply(day) }) { Text("应用日期和时间") } },
-        dismissButton = { LedgerButton(onClick = onDismiss, style = LedgerButtonStyle.Text) { Text("取消") } }
+        dismissButton = { LedgerButton(onClick = ::dismiss, style = LedgerButtonStyle.Text) { Text("取消") } }
     )
 }
