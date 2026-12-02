@@ -83,7 +83,9 @@ fun ImportDialog(
 
     LaunchedEffect(Unit) {
         try {
-            backups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { BackupStorage.list(context) }
+            backups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BackupStorage.list(context).filter { it.name.endsWith(".json", ignoreCase = true) }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
