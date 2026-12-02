@@ -4,12 +4,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.background
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,14 +32,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -105,8 +103,8 @@ fun AddTransactionDialog(
     var description by rememberSaveable { mutableStateOf(originalDescription) }
     var selectedDate by rememberSaveable { mutableStateOf(originalDate) }
     var showCategoryPicker by remember { mutableStateOf(false) }
-    var scrollToCategory by remember { mutableStateOf<Long?>(null) }
     var showDateTime by remember { mutableStateOf(false) }
+    var showTemplatePicker by remember { mutableStateOf(false) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var selectedTagIds by rememberSaveable { mutableStateOf(initialTagIds?.toSet()) }
     LaunchedEffect(initialTagIds) {
@@ -136,7 +134,7 @@ fun AddTransactionDialog(
     var pinnedIds by remember {
         mutableStateOf(preferences.getString("pinned_ids", "").orEmpty().split(',').mapNotNull(String::toLongOrNull))
     }
-    val frequency = remember(selectedType) { topCategoryIds[selectedType].orEmpty() }
+    val frequency = topCategoryIds[selectedType].orEmpty()
     val topCategories = remember(filteredCategories, frequency, pinnedIds) {
         quickEntryCategories(filteredCategories, pinnedIds, frequency)
     }
@@ -179,6 +177,7 @@ fun AddTransactionDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)
     ) {
         val amountFocus = remember { FocusRequester() }
+        val noteFocus = remember { FocusRequester() }
         val dateFocus = remember { FocusRequester() }
         val allCategoriesFocus = remember { FocusRequester() }
         val categoryPosition = remember { BringIntoViewRequester() }
@@ -227,10 +226,15 @@ fun AddTransactionDialog(
                     onClick = { keyboardController?.hide(); showDateTime = true },
                     modifier = Modifier.focusRequester(dateFocus).testTag("entry-date-time"),
                     style = LedgerButtonStyle.Tonal,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     enabled = !isSaving
                 ) {
-                    Text("$dayLabel ${selectedDate.format(entryTimeFormat)}")
-                    Icon(Icons.Default.ExpandMore, contentDescription = null, modifier = Modifier.size(17.dp))
+                    EntryIcon(EntryGlyph.Calendar, Modifier.size(16.dp))
+                    Spacer(Modifier.size(5.dp))
+                    Text("$dayLabel ${selectedDate.format(entryTimeFormat)}", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.size(4.dp))
+                    EntryIcon(EntryGlyph.Down, Modifier.size(14.dp))
                 }
                 LedgerButton(onClick = dismiss, enabled = !isSaving, style = LedgerButtonStyle.Text) { Text("取消") }
             }
@@ -240,269 +244,194 @@ fun AddTransactionDialog(
             ) {
                 LedgerSelection(
                     TransactionType.entries, selectedType, { selectedType = it }, Modifier.fillMaxWidth(),
-                    enabled = !isSaving
+                    enabled = !isSaving, shape = RoundedCornerShape(13.dp)
                 ) { type, active ->
-                    Text(when (type) {
-                        TransactionType.EXPENSE -> "支出"
-                        TransactionType.INCOME -> "收入"
-                        TransactionType.TRANSFER -> "转账"
-                    }, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val (label, glyph) = when (type) {
+                            TransactionType.EXPENSE -> "支出" to EntryGlyph.Expense
+                            TransactionType.INCOME -> "收入" to EntryGlyph.Income
+                            TransactionType.TRANSFER -> "转账" to EntryGlyph.Transfer
+                        }
+                        EntryIcon(glyph, Modifier.size(16.dp))
+                        Text(label, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                    }
                 }
 
-                // 金额输入：始终可见，0 点击可输入
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = {
-                        if (it.length <= 16 && (it.isEmpty() || it.matches(Regex("^[0-9.]*$")))) amount = it
-                    },
-                    label = { Text("金额") },
-                    modifier = Modifier.fillMaxWidth().focusRequester(amountFocus).testTag("transaction-amount"),
-                    enabled = !isSaving,
-                    singleLine = true,
-                    prefix = { Text("¥") },
-                    shape = MaterialTheme.shapes.large,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = Color.Transparent,
-                        errorContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                    ),
-                    isError = amountError != null,
-                    supportingText = amountError?.let { error -> { Text(error) } },
-                    textStyle = MaterialTheme.typography.headlineMedium.copy(textAlign = TextAlign.Start, fontFeatureSettings = AMOUNT_FONT_FEATURES),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Decimal,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() }),
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            keyboardController?.hide()
-                            showCalculator = true
-                        }) {
-                            Icon(Icons.Filled.Calculate, contentDescription = "打开计算器")
+                EntryCard(color = EntryTone.Mint.palette().background) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        OutlinedTextField(
+                            value = amount,
+                            onValueChange = {
+                                if (it.length <= 16 && (it.isEmpty() || it.matches(Regex("^[0-9.]*$")))) amount = it
+                            },
+                            label = { Text("金额") },
+                            modifier = Modifier.weight(1f).focusRequester(amountFocus).testTag("transaction-amount"),
+                            enabled = !isSaving,
+                            singleLine = true,
+                            prefix = { Text("¥") },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent),
+                            isError = amountError != null,
+                            supportingText = amountError?.let { error -> { Text(error) } },
+                            textStyle = MaterialTheme.typography.headlineMedium.copy(
+                                textAlign = TextAlign.Start, fontFeatureSettings = AMOUNT_FONT_FEATURES
+                            ),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() })
+                        )
+                        val tool = EntryTone.Violet.palette()
+                        OutlinedButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                showCalculator = true
+                            },
+                            enabled = !isSaving,
+                            modifier = Modifier.padding(top = 8.dp).heightIn(min = 48.dp).testTag("entry-calculator"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = tool.background, contentColor = tool.foreground
+                            ),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            EntryIcon(EntryGlyph.Calculator, Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("计算器", style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                )
+                }
 
                 if (!isTransfer) {
-                    FlowRow(
-                        Modifier.fillMaxWidth().bringIntoViewRequester(categoryPosition),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("分类", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall)
-                        if (filteredCategories.size > topCategories.size || filteredCategories.isEmpty()) {
+                    EntryCard(Modifier.bringIntoViewRequester(categoryPosition)) {
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("常用分类", Modifier.align(Alignment.CenterVertically).semantics { heading() },
+                                style = MaterialTheme.typography.titleSmall)
                             LedgerButton(
                                 onClick = { keyboardController?.hide(); showCategoryPicker = true },
                                 modifier = Modifier.focusRequester(allCategoriesFocus),
                                 enabled = !isSaving,
-                                style = LedgerButtonStyle.Text
-                            ) { Text("全部分类") }
-                        }
-                    }
-                    val visible = selectedCategory?.takeUnless { it in topCategories }?.let { listOf(it) + topCategories }
-                        ?: topCategories
-                    val categoryListState = rememberLazyListState()
-                    LaunchedEffect(scrollToCategory) {
-                        val chosen = scrollToCategory ?: return@LaunchedEffect
-                        val index = visible.indexOfFirst { it.id == chosen }
-                        if (index >= 0) categoryListState.scrollToItem(index)
-                        scrollToCategory = null
-                    }
-                    LazyRow(Modifier.fillMaxWidth(), state = categoryListState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(visible, key = { it.id }) { category ->
-                            LedgerChoice(
-                                label = "${category.icon} ${category.name}",
-                                selected = category.id == selectedCategoryId,
-                                enabled = !isSaving
+                                style = LedgerButtonStyle.Text,
+                                contentPadding = PaddingValues(horizontal = 4.dp)
                             ) {
-                                categoryChanged = categoryChanged || selectedCategoryId != category.id
-                                selectedCategoryId = category.id
+                                EntryIcon(EntryGlyph.Grid, Modifier.size(17.dp))
+                                Spacer(Modifier.size(5.dp))
+                                Text("全部分类")
                             }
                         }
+                        EntryCategoryGrid(
+                            visibleEntryCategories(topCategories, selectedCategory), selectedCategoryId, !isSaving
+                        ) { category ->
+                            categoryChanged = categoryChanged || selectedCategoryId != category.id
+                            selectedCategoryId = category.id
+                        }
+                        if (submitAttempted && categoryId == null) {
+                            Text("请选择分类", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
 
-                if (!isTransfer && submitAttempted && categoryId == null) {
-                    Text("请选择分类", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-
-                // 账户选择
-                if (isTransfer) {
-                    Column(
-                        Modifier.fillMaxWidth().bringIntoViewRequester(transferPosition),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                EntryCard(Modifier.bringIntoViewRequester(transferPosition)) {
+                    Text("记账详情", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    if (isTransfer) {
                         if (accounts.size >= 2) {
-                            TransferAccountPicker("转出账户", selectedAccountId, accounts, accountBalances) { selectedAccountId = it }
-                            TransferAccountPicker("转入账户", selectedToAccountId, accounts, accountBalances) { selectedToAccountId = it }
+                            EntryAccountPicker(
+                                "转出账户", "转出账户", EntryGlyph.Expense, selectedAccountId,
+                                accounts, accountBalances, !isSaving, "请选择", "entry-source-account"
+                            ) { selectedAccountId = it }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            EntryAccountPicker(
+                                "转入账户", "转入账户", EntryGlyph.Income, selectedToAccountId,
+                                accounts, accountBalances, !isSaving, "请选择", "entry-target-account"
+                            ) { selectedToAccountId = it }
                         }
                         transferIssue?.takeIf { showTransferIssue }?.let {
                             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
+                    } else if (accounts.isNotEmpty()) {
+                        val visibleAccountId = selectedAccountId?.takeIf { id -> accounts.any { it.id == id } }
+                            ?: accounts.firstOrNull { editingTransaction == null && it.isDefault }?.id
+                        EntryAccountPicker(
+                            "账户", "选择账户", EntryGlyph.Wallet, visibleAccountId,
+                            accounts, accountBalances, !isSaving, "未指定账户", "entry-account"
+                        ) { selectedAccountId = it }
                     }
-                } else if (accounts.isNotEmpty()) {
-                    var showAccountPicker by remember { mutableStateOf(false) }
-                    val selectedAccount = accounts.find { it.id == selectedAccountId }
-                        ?: accounts.firstOrNull { editingTransaction == null && it.isDefault }
+                    if (isTransfer || accounts.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
 
-                    Card(
-                        onClick = { showAccountPicker = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !isSaving,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("账户", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Column(Modifier.weight(2f), horizontalAlignment = Alignment.End) {
-                                Text(
-                                    "${selectedAccount?.icon ?: "💳"} ${selectedAccount?.name ?: "未指定账户"}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.End
-                                )
-                                selectedAccount?.let { account ->
-                                    Text(
-                                        formatCurrency(accountBalances[account.id] ?: 0.0),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        EntryDetailLabel("标签", EntryGlyph.Tag, EntryTone.Violet)
+                        val tagPalette = EntryTone.Violet.palette()
+                        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            items(tags, key = { it.id }) { tag ->
+                                val tagged = selectedTagIds?.contains(tag.id) == true
+                                FilterChip(
+                                    selected = tagged,
+                                    enabled = selectedTagIds != null && !isSaving,
+                                    onClick = { selectedTagIds = selectedTagIds?.let { if (tagged) it - tag.id else it + tag.id } },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("entry-tag-${tag.id}"),
+                                    label = { Text("${tag.icon} ${tag.name}") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        selectedContainerColor = tagPalette.background,
+                                        selectedLabelColor = tagPalette.foreground
                                     )
-                                }
+                                )
                             }
                         }
+                        LedgerButton(
+                            onClick = { keyboardController?.hide(); onRequestAddTag() },
+                            style = LedgerButtonStyle.Text,
+                            enabled = !isSaving,
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) { Text("新建标签", style = MaterialTheme.typography.labelSmall) }
                     }
-
-                    if (showAccountPicker) {
-                        AlertDialog(
-                            onDismissRequest = { showAccountPicker = false },
-                            title = { Text("选择账户") },
-                            text = {
-                                LazyColumn {
-                                    items(accounts) { acc ->
-                                        Card(
-                                            modifier = Modifier.fillMaxWidth()
-                                                .clickable {
-                                                    selectedAccountId = acc.id
-                                                    showAccountPicker = false
-                                                }
-                                                .padding(vertical = 4.dp),
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = if (acc.id == selectedAccountId)
-                                                    MaterialTheme.colorScheme.primaryContainer
-                                                else MaterialTheme.colorScheme.surface
-                                            )
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(12.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                            ) {
-                                                Text(acc.icon, style = MaterialTheme.typography.bodyLarge)
-                                                Column {
-                                                    Text(acc.name, style = MaterialTheme.typography.bodyLarge,
-                                                        fontWeight = FontWeight.Bold)
-                                                    Text("¥%.2f".format(accountBalances[acc.id] ?: 0.0),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            confirmButton = {},
-                            dismissButton = {
-                                TextButton(onClick = { showAccountPicker = false }) { Text("取消") }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EntryDetailLabel(
+                            "备注", EntryGlyph.Note, EntryTone.Neutral,
+                            Modifier.heightIn(min = 48.dp).clickable(enabled = !isSaving) {
+                                noteFocus.requestFocus()
+                                keyboardController?.show()
                             }
                         )
-                    }
-                }
-
-                Text("标签", style = MaterialTheme.typography.titleSmall)
-                LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(tags, key = { it.id }) { tag ->
-                        val selected = selectedTagIds?.contains(tag.id) == true
-                        LedgerChoice("${tag.icon} ${tag.name}", selected, selectedTagIds != null && !isSaving) {
-                            selectedTagIds = selectedTagIds?.let { if (selected) it - tag.id else it + tag.id }
-                        }
-                    }
-                    item {
-                        LedgerButton(onClick = { keyboardController?.hide(); onRequestAddTag() },
-                            style = LedgerButtonStyle.Outlined, enabled = !isSaving) { Text("新建标签") }
-                    }
-                }
-
-                // 描述
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { if (it.length <= 100) description = it },
-                    label = { Text("描述（可选）") },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isSaving,
-                    shape = MaterialTheme.shapes.medium,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        unfocusedBorderColor = Color.Transparent
-                    ),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() })
-                )
-
-                // 快捷模板
-                if (filteredTemplates.isNotEmpty()) {
-                    Text("快捷模板", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredTemplates) { template ->
-                            val cat = categories.find { it.id == template.categoryId }
-                            Card(
-                                modifier = Modifier.clickable(enabled = !isSaving) {
-                                    categoryChanged = categoryChanged || selectedCategoryId != template.categoryId
-                                    selectedCategoryId = template.categoryId
-                                    amount = MoneyExpression.formatCents(template.amountCents)
-                                    description = template.description
-                                    selectedAccountId = template.accountId
-                                    onTemplateApplied(template)
-                                },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                                ),
-                                shape = RoundedCornerShape(16.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(cat?.icon ?: "📁")
-                                    Column {
-                                        Text(
-                                            template.description.ifEmpty { cat?.name ?: "" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            "¥${"%.2f".format(template.amountCents / 100.0)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (template.type == TransactionType.EXPENSE)
-                                                MaterialTheme.colorScheme.error
-                                            else MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        val notePalette = EntryTone.Neutral.palette()
+                        OutlinedTextField(
+                            value = description,
+                            onValueChange = { if (it.length <= 100) description = it },
+                            placeholder = { Text("直接输入备注（选填）", style = MaterialTheme.typography.bodySmall) },
+                            modifier = Modifier.weight(1f).focusRequester(noteFocus).testTag("entry-note")
+                                .semantics { contentDescription = "备注" },
+                            enabled = !isSaving,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = notePalette.background,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                unfocusedBorderColor = Color.Transparent
+                            ),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() })
+                        )
                     }
                 }
 
@@ -519,15 +448,16 @@ fun AddTransactionDialog(
                         onSelect = {
                             categoryChanged = categoryChanged || selectedCategoryId != it.id
                             selectedCategoryId = it.id
-                            scrollToCategory = it.id
                             showCategoryPicker = false
+                            scope.launch {
+                                withFrameNanos { }
+                                categoryPosition.bringIntoView()
+                            }
                         },
                         onRequestAdd = { onRequestAddCategory(selectedType) },
                         onDismiss = {
                             showCategoryPicker = false
-                            if (filteredCategories.size > topCategories.size || filteredCategories.isEmpty()) {
-                                returnFocus(allCategoriesFocus)
-                            }
+                            returnFocus(allCategoriesFocus)
                         }
                     )
                 }
@@ -555,12 +485,60 @@ fun AddTransactionDialog(
                         LedgerButton(onClick = { confirmDiscard = false }, style = LedgerButtonStyle.Tonal) { Text("继续编辑") }
                     }
                 )
+                if (showTemplatePicker) {
+                    EntryTemplatePicker(
+                        templates = filteredTemplates,
+                        categories = categories,
+                        onDismiss = { showTemplatePicker = false }
+                    ) { template ->
+                        categoryChanged = categoryChanged || selectedCategoryId != template.categoryId
+                        selectedCategoryId = template.categoryId
+                        amount = MoneyExpression.formatCents(template.amountCents)
+                        description = template.description
+                        selectedAccountId = template.accountId
+                        showTemplatePicker = false
+                        onTemplateApplied(template)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val summary = when (selectedType) {
+                        TransactionType.TRANSFER -> {
+                            val source = accounts.firstOrNull { it.id == selectedAccountId }?.name
+                            val target = accounts.firstOrNull { it.id == selectedToAccountId }?.name
+                            if (source != null && target != null) "$source → $target" else "转账"
+                        }
+                        TransactionType.EXPENSE -> listOfNotNull("支出", selectedCategory?.name).joinToString(" · ")
+                        TransactionType.INCOME -> listOfNotNull("收入", selectedCategory?.name).joinToString(" · ")
+                    }
+                    Text(
+                        summary, Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (filteredTemplates.isNotEmpty()) {
+                        LedgerButton(
+                            onClick = {
+                                keyboardController?.hide()
+                                showTemplatePicker = true
+                            },
+                            enabled = !isSaving,
+                            style = LedgerButtonStyle.Text,
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) {
+                            EntryIcon(EntryGlyph.Template, Modifier.size(17.dp))
+                            Spacer(Modifier.size(5.dp))
+                            Text("快捷模板")
+                        }
+                    }
+                }
                 if (saveError != null) {
                     Text(saveError, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         color = MaterialTheme.colorScheme.error)
                 }
-                // 底部单一保存键（v2 §5.4 / B-5）：去掉取消键，关闭走顶部 X
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 LedgerButton(
                     onClick = {
                         submitAttempted = true
@@ -586,192 +564,154 @@ fun AddTransactionDialog(
                         }
                     },
                     enabled = !isSaving && selectedTagIds != null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("entry-save"),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
                     if (isSaving) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.size(8.dp))
+                    } else {
+                        EntryIcon(EntryGlyph.Check, Modifier.size(18.dp))
                     }
-                    Text(if (isSaving) "保存中…" else if (editingTransaction != null) "保存修改" else "保存",
+                    Spacer(Modifier.size(8.dp))
+                    Text(if (isSaving) "保存中…" else if (editingTransaction != null) "保存修改" else "保存记账",
                         style = MaterialTheme.typography.titleMedium)
                 }
                 Spacer(Modifier.height(16.dp))
             }
             if (showCalculator) {
-                // 同窗口底部浮层：遮罩 + 底部锚定计算器面板，规避嵌套 ModalBottomSheet 的窗口层级/焦点问题
-                Box(
-                    modifier = Modifier.fillMaxSize()
-                        .clickable { showCalculator = false }
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                        verticalArrangement = Arrangement.Bottom
+                EntryCalculatorDialog(
+                    initialAmount = amount,
+                    onDismiss = { showCalculator = false },
+                    onApply = { value ->
+                        amount = value
+                        showCalculator = false
+                    }
+                )
+            }
+        }
+    }
+    }
+}
+
+
+@Composable
+private fun EntryTemplatePicker(
+    templates: List<QuickTemplate>,
+    categories: List<Category>,
+    onDismiss: () -> Unit,
+    onSelect: (QuickTemplate) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("快捷模板") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(templates, key = { it.id }) { template ->
+                    val category = categories.firstOrNull { it.id == template.categoryId }
+                    Surface(
+                        onClick = { onSelect(template) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("entry-template-${template.id}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MaterialTheme.colorScheme.surface
+                        Row(
+                            Modifier.padding(9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (amount.isEmpty()) "0.00" else amount,
-                                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp),
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.End,
-                                        maxLines = 1
-                                    )
-                                    // 实时结果预览：每次输入后自动求值显示
-                                    val preview = calculatedAmount
-                                    if (preview != null) {
-                                        Text(
-                                            text = "= ${preview.stripTrailingZeros().toPlainString()}",
-                                            modifier = Modifier.padding(start = 16.dp, end = 16.dp),
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            textAlign = TextAlign.End,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                CalculatorKeypad { key ->
-                                    val ops = setOf('+', '−', '×', '÷')
-                                    when (key) {
-                                        "⌫" -> amount = if (amount.isNotEmpty()) amount.dropLast(1) else ""
-                                        "C" -> amount = ""
-                                        else -> {
-                                            val last = amount.lastOrNull()
-                                            when {
-                                                key in listOf("+", "−", "×", "÷") -> {
-                                                    if (amount.isNotEmpty() && last !in ops && amount.length < 128) amount += key
-                                                }
-                                                key == "." -> {
-                                                    val seg = amount.split('+', '−', '-', '×', '÷').last()
-                                                    amount += if (amount.isEmpty() || last in ops) "0." else if ("." !in seg) "." else ""
-                                                }
-                                                else -> if (amount.length < 128) amount += key
-                                            }
-                                        }
-                                    }
-                                }
-                                Button(onClick = {
-                                    // 完成时自动求值：表达式有结果则代入，无结果则保持原值
-                                    val r = calculatedAmount
-                                    if (r != null) amount = r.stripTrailingZeros().toPlainString()
-                                    showCalculator = false
-                                }, modifier = Modifier.fillMaxWidth()) { Text("完成") }
-                                Spacer(Modifier.height(8.dp))
-                            }
+                            if (category == null) EntryBadge(EntryGlyph.Template, EntryTone.Mint) else EntryCategoryBadge(category)
+                            Text(template.description.ifBlank { category?.name ?: "记账模板" }, Modifier.weight(1f))
+                            Text(formatCurrencyCents(template.amountCents), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
-            }
-        }
-    }
-    }
-
-// 计算器底层常量与工具函数
-
-
-// 计算器键盘布局（不含 =，实时求值替代）
-private val CALC_KEYPAD_ROWS = listOf(
-    listOf("7", "8", "9", "÷"),
-    listOf("4", "5", "6", "×"),
-    listOf("1", "2", "3", "−"),
-    listOf("C", "0", ".", "+"),
-    listOf("⌫")
-)
+        },
+        confirmButton = {},
+        dismissButton = { LedgerButton(onClick = onDismiss, style = LedgerButtonStyle.Text) { Text("关闭") } }
+    )
+}
 
 @Composable
-private fun CalculatorKeypad(onInput: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CALC_KEYPAD_ROWS.forEach { row ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                row.forEach { key ->
-                    OutlinedButton(
-                        onClick = { onInput(key) },
-                        modifier = Modifier.weight(1f).height(54.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (key in listOf("+", "−", "×", "÷"))
-                                MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surface
-                        )
-                    ) {
-                        Text(key, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
+private fun EntryDetailLabel(
+    label: String,
+    glyph: EntryGlyph,
+    tone: EntryTone,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        EntryBadge(glyph, tone)
+        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
-private fun TransferAccountPicker(
+private fun EntryAccountPicker(
     label: String,
+    title: String,
+    glyph: EntryGlyph,
     selectedId: Long?,
     accounts: List<Account>,
-    accountBalances: Map<Long, Double>,
+    balances: Map<Long, Double>,
+    enabled: Boolean,
+    placeholder: String,
+    tag: String,
     onSelect: (Long) -> Unit
 ) {
     var show by remember { mutableStateOf(false) }
-    val sel = accounts.find { it.id == selectedId }
-    OutlinedCard(onClick = { show = true }, modifier = Modifier.fillMaxWidth()) {
+    val currentAccount = accounts.firstOrNull { it.id == selectedId }
+    Surface(
+        onClick = { show = true },
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag),
+        color = MaterialTheme.colorScheme.surface
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.padding(vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            EntryDetailLabel(label, glyph, EntryTone.Blue)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                Text(sel?.name ?: "请选择", textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium)
-                sel?.let {
+                Text(currentAccount?.name ?: placeholder, textAlign = TextAlign.End, style = MaterialTheme.typography.bodyMedium)
+                currentAccount?.let {
                     Text(
-                        formatCurrency(accountBalances[it.id] ?: 0.0),
+                        formatCurrency(balances[it.id] ?: 0.0),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+            EntryIcon(EntryGlyph.Next, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (show) {
+    if (show && enabled) {
         AlertDialog(
             onDismissRequest = { show = false },
-            title = { Text(label) },
+            title = { Text(title) },
             text = {
                 LazyColumn {
-                    items(accounts) { acc ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable { onSelect(acc.id); show = false }
-                                .padding(vertical = 4.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (acc.id == selectedId)
-                                    MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface
-                            )
+                    items(accounts, key = { it.id }) { account ->
+                        Surface(
+                            onClick = { onSelect(account.id); show = false },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                .heightIn(min = 48.dp).testTag("$tag-option-${account.id}")
+                                .semantics { selected = account.id == selectedId },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (account.id == selectedId) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(acc.icon, style = MaterialTheme.typography.bodyLarge)
-                                Column {
-                                    Text(acc.name, style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Bold)
-                                    Text("¥%.2f".format(accountBalances[acc.id] ?: 0.0),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                EntryBadge(EntryGlyph.Wallet, EntryTone.Blue)
+                                Column(Modifier.weight(1f)) {
+                                    Text(account.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(formatCurrency(balances[account.id] ?: 0.0), style = MaterialTheme.typography.labelSmall)
                                 }
+                                if (account.id == selectedId) EntryIcon(EntryGlyph.Check, Modifier.size(16.dp))
                             }
                         }
                     }
@@ -812,7 +752,7 @@ fun CategoryPickerDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("搜索分类") }
+                    singleLine = true, modifier = Modifier.fillMaxWidth().testTag("entry-category-search"), label = { Text("搜索分类") }
                 )
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (matches.isEmpty()) item { Text("没有匹配的分类") }
@@ -823,9 +763,16 @@ fun CategoryPickerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 LedgerButton(
                                     onClick = { onSelect(category) },
-                                    modifier = Modifier.weight(1f),
-                                    style = if (category.id == selectedId) LedgerButtonStyle.Tonal else LedgerButtonStyle.Text
-                                ) { Text("${category.icon} ${category.name}") }
+                                    modifier = Modifier.weight(1f).testTag("entry-picker-category-${category.id}")
+                                        .semantics { selected = category.id == selectedId },
+                                    style = if (category.id == selectedId) LedgerButtonStyle.Tonal else LedgerButtonStyle.Text,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    EntryCategoryBadge(category)
+                                    Spacer(Modifier.size(7.dp))
+                                    Text(category.name, Modifier.weight(1f))
+                                    if (category.id == selectedId) EntryIcon(EntryGlyph.Check, Modifier.size(16.dp))
+                                }
                                 if (onTogglePin != null) {
                                     val pinned = category.id in pinnedIds
                                     LedgerButton(

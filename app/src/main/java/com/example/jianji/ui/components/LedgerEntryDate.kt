@@ -63,6 +63,7 @@ internal fun LedgerEntryDateDialog(
                     value = day,
                     onValueChange = { if (it.length <= 10) day = it },
                     label = { Text("指定日期") },
+                    modifier = Modifier.testTag("entry-day-input"),
                     placeholder = { Text("YYYY-MM-DD") },
                     singleLine = true,
                     isError = attempted && runCatching { LocalDate.parse(day) }.isFailure,

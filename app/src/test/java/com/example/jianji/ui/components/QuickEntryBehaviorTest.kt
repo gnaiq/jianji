@@ -31,4 +31,28 @@ class QuickEntryBehaviorTest {
         assertEquals(listOf(1L, 2L, 3L), quickEntryCategories(categories.take(3), emptyList(), listOf(2))
             .map(Category::id))
     }
+
+    @Test
+    fun gridStaysAtSixWithoutReorderingPinnedAndFrequentResults() {
+        val categories = (1L..7).map { Category(id = it, name = "分类 $it", type = CategoryType.EXPENSE) }
+        val top = quickEntryCategories(categories, listOf(2), listOf(3))
+        assertEquals(top, visibleEntryCategories(top, top.last()))
+        assertEquals(listOf(7L, 2L, 3L, 1L, 4L, 5L),
+            visibleEntryCategories(top, categories.last()).map(Category::id))
+        assertEquals(3, entryCategoryColumns(264f, 1f))
+        assertEquals(2, entryCategoryColumns(264f, 1.45f))
+    }
+
+    @Test
+    fun calculatorKeysRespectSeparatorsAndSubmitUsingExistingCentRules() {
+        val expression = listOf("7", "+", "8", "×", "2").fold("", ::applyEntryCalculatorKey)
+        val engine = com.example.jianji.core.common.MoneyExpression
+        assertEquals(2300L, engine.evaluate(expression)?.let(engine::toCents))
+        assertEquals("1.2", applyEntryCalculatorKey("1.2", "."))
+        assertEquals("7+0.", applyEntryCalculatorKey("7+", "."))
+        assertEquals("7+", applyEntryCalculatorKey("7+", "×"))
+        assertEquals("7+8×", applyEntryCalculatorKey(expression, "⌫"))
+        assertEquals("", applyEntryCalculatorKey(expression, "C"))
+        assertNull(engine.evaluate("1÷0"))
+    }
 }

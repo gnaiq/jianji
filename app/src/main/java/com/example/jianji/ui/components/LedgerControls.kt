@@ -21,6 +21,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -35,6 +36,7 @@ internal fun LedgerButton(
     style: LedgerButtonStyle = LedgerButtonStyle.Primary,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    shape: Shape = CircleShape,
     content: @Composable RowScope.() -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -49,9 +51,9 @@ internal fun LedgerButton(
             )
             Button(
                 onClick = onClick,
-                modifier = if (enabled) buttonModifier.clip(CircleShape).background(brush) else buttonModifier,
+                modifier = if (enabled) buttonModifier.clip(shape).background(brush) else buttonModifier,
                 enabled = enabled,
-                shape = CircleShape,
+                shape = shape,
                 colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
                 contentPadding = contentPadding,
                 interactionSource = interaction,
@@ -62,7 +64,7 @@ internal fun LedgerButton(
             onClick = onClick,
             modifier = buttonModifier,
             enabled = enabled,
-            shape = CircleShape,
+            shape = shape,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (style == LedgerButtonStyle.Danger) scheme.errorContainer else scheme.primaryContainer,
                 contentColor = if (style == LedgerButtonStyle.Danger) scheme.onErrorContainer else scheme.onPrimaryContainer
@@ -72,7 +74,7 @@ internal fun LedgerButton(
             content = content
         )
         LedgerButtonStyle.Outlined -> OutlinedButton(
-            onClick = onClick, modifier = buttonModifier, enabled = enabled, shape = CircleShape,
+            onClick = onClick, modifier = buttonModifier, enabled = enabled, shape = shape,
             contentPadding = contentPadding, interactionSource = interaction, content = content
         )
         LedgerButtonStyle.Text -> TextButton(
@@ -89,10 +91,11 @@ internal fun <T> LedgerSelection(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    shape: Shape = CircleShape,
     content: @Composable ColumnScope.(T, Boolean) -> Unit
 ) {
     BoxWithConstraints(
-        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer)
+        modifier.clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
             .selectableGroup().padding(3.dp)
     ) {
         val width = maxWidth / options.size
@@ -101,7 +104,7 @@ internal fun <T> LedgerSelection(
         Surface(
             modifier = Modifier.matchParentSize().wrapContentWidth(Alignment.Start)
                 .offset(x = offset).width(width),
-            shape = CircleShape,
+            shape = shape,
             color = MaterialTheme.colorScheme.primaryContainer,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 1.dp,
@@ -115,7 +118,7 @@ internal fun <T> LedgerSelection(
                 val scale by animateFloatAsState(if (pressed) .94f else 1f, tween(160), label = "selection press")
                 val lift by animateDpAsState(if (active) (-1).dp else 0.dp, tween(200), label = "selection lift")
                 Column(
-                    Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape).selectable(
+                    Modifier.weight(1f).heightIn(min = 48.dp).clip(shape).selectable(
                         selected = active,
                         enabled = enabled,
                         interactionSource = interaction,
