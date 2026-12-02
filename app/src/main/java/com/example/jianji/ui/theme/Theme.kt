@@ -43,6 +43,7 @@ private val DarkColorScheme = darkColorScheme(
     surface = Color(0xFF1E2923),
     onSurface = Color(0xFFEDF5EF),
     surfaceVariant = Color(0xFF2B4034),
+    surfaceContainer = Color(0xFF28362E),
     onSurfaceVariant = Color(0xFFB8C9BE),
     outline = Color(0xFF8FABA0),
     outlineVariant = Color(0xFF36483D)
@@ -64,6 +65,7 @@ private val LightColorScheme = lightColorScheme(
     surface = Color(0xFFFCFDFA),
     onSurface = Color(0xFF182820),
     surfaceVariant = Color(0xFFE3EFE7),
+    surfaceContainer = Color(0xFFF0F5F1),
     onSurfaceVariant = Color(0xFF53645A),
     outline = Color(0xFF677E70),
     outlineVariant = Color(0xFFDCE5DC)
@@ -72,7 +74,7 @@ private val LightColorScheme = lightColorScheme(
 private val LedgerShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp)
+    large = RoundedCornerShape(24.dp)
 )
 
 @Composable

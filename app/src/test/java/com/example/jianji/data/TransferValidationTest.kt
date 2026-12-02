@@ -40,6 +40,7 @@ class TransferValidationTest {
         override suspend fun getById(id: Long): Transaction? = null
         override suspend fun restoreTransaction(id: Long) {}
         override suspend fun purgeDeleted() {}
+        override suspend fun purgeSelectedDeleted(ids: List<Long>): Int = 0
         override fun getTransactionsByTagIds(ids: List<Long>): Flow<List<Transaction>> = emptyFlow()
         override suspend fun getAllSnapshot(): List<Transaction> = emptyList()
         override suspend fun getAllIncludingDeletedSnapshot(): List<Transaction> = emptyList()

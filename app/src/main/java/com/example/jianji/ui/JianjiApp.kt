@@ -3,17 +3,19 @@ package com.example.jianji.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.filled.Category
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Label
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CancellationException
@@ -27,6 +29,9 @@ import com.example.jianji.data.*
 import timber.log.Timber
 import com.example.jianji.ui.components.AddTransactionDialog
 import com.example.jianji.ui.components.CategoryFormDialog
+import com.example.jianji.ui.components.LedgerButton
+import com.example.jianji.ui.components.LedgerNavigationSurface
+import com.example.jianji.ui.components.LedgerSelection
 import com.example.jianji.ui.components.TagFormDialog
 import com.example.jianji.ui.screens.*
 import com.example.jianji.ui.screens.settings.BudgetSettingsDialog
@@ -42,12 +47,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 
 enum class Tab(val label: String, val icon: ImageVector, val route: String) {
-    HOME("首页", Icons.Filled.Home, "home"),
-    STATISTICS("统计", Icons.Filled.BarChart, "statistics"),
+    HOME("首页", Icons.Outlined.Home, "home"),
+    STATISTICS("统计", Icons.Outlined.BarChart, "statistics"),
     CATEGORIES("分类", Icons.Filled.Category, "categories"),
-    HISTORY("历史", Icons.Filled.History, "history"),
-    CATEGORY_HISTORY("分类流水", Icons.Filled.History, "statistics-history/{start}/{end}/{account}/{type}/{category}/{children}"),
-    SETTINGS("设置", Icons.Filled.Settings, "settings"),
+    HISTORY("历史", Icons.Outlined.History, "history"),
+    CATEGORY_HISTORY("分类流水", Icons.Outlined.History, "statistics-history/{start}/{end}/{account}/{type}/{category}/{children}"),
+    SETTINGS("设置", Icons.Outlined.Settings, "settings"),
     CALENDAR("日历", Icons.Filled.DateRange, "calendar"),
     RECYCLE("回收站", Icons.Filled.DeleteSweep, "recycle"),
     TAGS("标签", Icons.Filled.Label, "tags")
@@ -102,7 +107,17 @@ fun JianjiApp(
                 actionLabel = "撤销",
                 duration = SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed) transactionVM.restoreTransaction(tx.id)
+            if (result == SnackbarResult.ActionPerformed) {
+                try {
+                    transactionVM.restoreTransaction(tx.id)
+                    snackbarHostState.showSnackbar("已撤销删除", duration = SnackbarDuration.Short)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "撤销删除失败")
+                    snackbarHostState.showSnackbar("撤销失败，可在回收站重试")
+                }
+            }
         }
     }
 
@@ -128,60 +143,73 @@ fun JianjiApp(
         showAddDialog = true
     }
 
-    // 打开添加交易弹窗时预加载高频分类统计
     LaunchedEffect(showAddDialog) {
-        if (showAddDialog) {
-            topCategoryIds = mapOf(
-                TransactionType.EXPENSE to transactionVM.getTopCategoryIdsByType(TransactionType.EXPENSE),
-                TransactionType.INCOME to transactionVM.getTopCategoryIdsByType(TransactionType.INCOME)
-            )
+        if (showAddDialog || topCategoryIds.isEmpty()) {
+            try {
+                topCategoryIds = mapOf(
+                    TransactionType.EXPENSE to transactionVM.getTopCategoryIdsByType(TransactionType.EXPENSE),
+                    TransactionType.INCOME to transactionVM.getTopCategoryIdsByType(TransactionType.INCOME)
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "读取常用分类失败")
+            }
         }
     }
 
     val mainTabs = listOf(Tab.HOME, Tab.HISTORY, Tab.STATISTICS, Tab.SETTINGS)
+    val activeTab = when (currentRoute) {
+        Tab.CALENDAR.route -> Tab.HOME
+        Tab.CATEGORY_HISTORY.route -> Tab.HISTORY
+        Tab.RECYCLE.route, Tab.CATEGORIES.route, Tab.TAGS.route -> Tab.SETTINGS
+        else -> mainTabs.firstOrNull { it.route == currentRoute }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (mainTabs.any { it.route == currentRoute } || currentRoute == Tab.CATEGORY_HISTORY.route) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                    mainTabs.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route ||
-                                (tab == Tab.HISTORY && currentRoute == Tab.CATEGORY_HISTORY.route),
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.startDestinationId) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+            if (activeTab != null && !showAddDialog && editingTransaction == null) {
+                LedgerNavigationSurface {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LedgerSelection(
+                            options = mainTabs,
+                            selected = activeTab,
+                            onSelect = { tab ->
+                                if (tab.route != currentRoute) {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
                                 if (tab != Tab.HOME) {
                                     isSearching = false
                                     searchQuery = ""
                                 }
                             },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.primary
-                            ),
-                            icon = { Icon(tab.icon, contentDescription = null) },
-                            label = { Text(tab.label) }
-                        )
+                            modifier = Modifier.weight(1f)
+                        ) { tab, selected ->
+                            Icon(tab.icon, contentDescription = null, modifier = Modifier.size(21.dp))
+                            Text(tab.label, style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                        }
+                        if (!isSearching) {
+                            LedgerButton(
+                                onClick = { openNewTransaction() },
+                                modifier = Modifier.width(88.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("记一笔", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
-            }
-        },
-        floatingActionButton = {
-            if (currentRoute in listOf(Tab.HOME.route, Tab.HISTORY.route, Tab.CATEGORY_HISTORY.route, Tab.STATISTICS.route) &&
-                !isSearching
-            ) {
-                ExtendedFloatingActionButton(
-                    onClick = { openNewTransaction() },
-                    text = { Text("记一笔") },
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -308,6 +336,7 @@ fun JianjiApp(
                     transactionTagMap = tagVM.transactionTagMap.collectAsStateWithLifecycle().value,
                     onAddForDate = { openNewTransaction(date = it) },
                     onTransactionClick = { editingTransaction = it },
+                    onDeleteTransaction = ::deleteTransaction,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -315,6 +344,9 @@ fun JianjiApp(
                 RecycleBinScreen(
                     transactionVM = transactionVM,
                     categories = categories,
+                    onFeedback = { message ->
+                        scope.launch { snackbarHostState.showSnackbar(message, duration = SnackbarDuration.Short) }
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }

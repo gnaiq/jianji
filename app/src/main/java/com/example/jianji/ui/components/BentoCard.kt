@@ -1,14 +1,16 @@
 package com.example.jianji.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 
@@ -17,18 +19,22 @@ internal fun BentoCard(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    contentPadding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val top = lerp(color, MaterialTheme.colorScheme.surface, .48f)
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
         color = color,
         contentColor = contentColor,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 2.dp
+        shadowElevation = 1.dp
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(16.dp),
+            Modifier.fillMaxWidth()
+                .then(if (top != color) Modifier.background(Brush.verticalGradient(listOf(top, color))) else Modifier)
+                .padding(contentPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content
         )
@@ -53,18 +59,9 @@ internal fun <T> BentoSegments(
     onSelect: (T) -> Unit,
     label: (T) -> String
 ) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.forEach { value ->
-            FilterChip(
-                selected = selected == value,
-                onClick = { onSelect(value) },
-                label = { Text(label(value)) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            )
-        }
+    LedgerSelection(options, selected, onSelect, Modifier.width((60 * options.size + 6).dp)) { value, active ->
+        Text(label(value), style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 

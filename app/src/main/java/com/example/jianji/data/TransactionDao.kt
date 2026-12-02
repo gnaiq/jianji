@@ -106,6 +106,13 @@ interface TransactionDao {
     @Query("DELETE FROM transactions WHERE deleted_at IS NOT NULL")
     suspend fun purgeDeleted()
 
+    @Query("DELETE FROM transactions WHERE deleted_at IS NOT NULL AND id IN (:ids)")
+    suspend fun purgeSelectedDeleted(ids: List<Long>): Int
+
+    @androidx.room.Transaction
+    suspend fun purgeConfirmedDeleted(ids: List<Long>): Int =
+        ids.distinct().chunked(500).sumOf { purgeSelectedDeleted(it) }
+
     @Query("UPDATE transactions SET deleted_at = NULL WHERE id = :id")
     suspend fun restoreTransaction(id: Long)
 
