@@ -39,8 +39,16 @@ class QuickEntryBehaviorTest {
         assertEquals(top, visibleEntryCategories(top, top.last()))
         assertEquals(listOf(7L, 2L, 3L, 1L, 4L, 5L),
             visibleEntryCategories(top, categories.last()).map(Category::id))
-        assertEquals(3, entryCategoryColumns(264f, 1f))
+    }
+
+    @Test
+    fun horizontalCategoryTilesKeepThreeColumnsAtNormalPhoneWidths() {
+        for (phoneWidth in listOf(320, 360, 390, 430)) {
+            // The form and the category card reserve a total of 56 dp horizontally.
+            assertEquals(3, entryCategoryColumns(phoneWidth - 56f, 1f))
+        }
         assertEquals(2, entryCategoryColumns(264f, 1.45f))
+        assertEquals(1, entryCategoryColumns(264f, 2f))
     }
 
     @Test

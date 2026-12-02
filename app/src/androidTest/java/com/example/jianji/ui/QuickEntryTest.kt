@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -145,6 +147,51 @@ class QuickEntryTest {
         }
         compose.onNodeWithTag("transaction-amount").assertIsNotFocused().assertTextContains("18.50")
         compose.onNodeWithTag("entry-date-time").assertTextContains("今天", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun editLoadsTagsAndKeepsQuickChoicesInSyncWithTheFullList() {
+        val original = Transaction(
+            id = 7, categoryId = 1, amountCents = 1850, description = "原备注",
+            type = TransactionType.EXPENSE, date = LocalDateTime.now(), accountId = 1
+        )
+        val tags = listOf(
+            Tag(id = 5, name = "日常"), Tag(id = 6, name = "报销"),
+            Tag(id = 7, name = "家庭"), Tag(id = 8, name = "项目支出")
+        )
+        val loadedTagIds = mutableStateOf<List<Long>?>(null)
+        val saved = mutableListOf<Pair<String, Set<Long>>>()
+        compose.setContent {
+            MaterialTheme {
+                AddTransactionDialog(
+                    categories = categories, accounts = accounts, editingTransaction = original,
+                    tags = tags, initialTagIds = loadedTagIds.value, onDismiss = {},
+                    onConfirm = { _, _, _, note, _, _, _, ids -> saved += note to ids.toSet() }
+                )
+            }
+        }
+
+        val quick = compose.onNodeWithTag("entry-tag-5")
+        quick.performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { loadedTagIds.value = listOf(5, 7) }
+        quick.assertIsOn()
+        val more = compose.onNodeWithTag("entry-more-tags")
+        more.assertTextContains("更多 +1")
+
+        compose.onNodeWithTag("entry-note").performScrollTo().performTextReplacement("编辑后的备注")
+        more.performScrollTo().performClick()
+        compose.onNodeWithTag("entry-picker-tag-5").assertIsOn().performClick()
+        compose.onNodeWithTag("entry-picker-tag-7").assertIsOn()
+        compose.onNodeWithTag("entry-picker-tag-8").assertIsOff().performClick()
+        compose.onNodeWithTag("entry-finish-tags").performClick()
+        quick.assertIsOff()
+        more.assertTextContains("更多 +2").performClick()
+        compose.onNodeWithTag("entry-picker-tag-7").assertIsOn().performClick()
+        compose.onNodeWithTag("entry-finish-tags").performClick()
+        more.assertTextContains("更多 +1")
+        compose.onNodeWithTag("entry-note").assertTextContains("编辑后的备注")
+        compose.onNodeWithTag("entry-save").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(listOf("编辑后的备注" to setOf(8L)), saved) }
     }
 
     @Test

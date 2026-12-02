@@ -17,12 +17,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.jianji.data.Category
 
 internal const val QUICK_CATEGORY_LIMIT = 6
+private const val CATEGORY_GAP_DP = 6
 
 internal fun quickEntryCategories(categories: List<Category>, pins: List<Long>, frequency: List<Long>): List<Category> {
     val ordered = categories.filterNot { it.isSystem }.sortedWith(compareBy(Category::sortOrder, Category::id))
@@ -38,10 +38,10 @@ internal fun visibleEntryCategories(top: List<Category>, selected: Category?): L
 }
 
 internal fun entryCategoryColumns(availableWidthDp: Float, fontScale: Float): Int {
-    val tileWidth = 72f * fontScale.coerceIn(1f, 1.75f)
+    val tileWidth = 82f * fontScale.coerceAtLeast(1f)
     return when {
-        availableWidthDp >= tileWidth * 3 + 16 -> 3
-        availableWidthDp >= tileWidth * 2 + 8 -> 2
+        availableWidthDp >= tileWidth * 3 + CATEGORY_GAP_DP * 2 -> 3
+        availableWidthDp >= tileWidth * 2 + CATEGORY_GAP_DP -> 2
         else -> 1
     }
 }
@@ -55,9 +55,9 @@ internal fun EntryCategoryGrid(
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup().testTag("entry-category-grid")) {
         val columns = entryCategoryColumns(maxWidth.value, LocalDensity.current.fontScale)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(CATEGORY_GAP_DP.dp)) {
             categories.chunked(columns).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CATEGORY_GAP_DP.dp)) {
                     row.forEach { category ->
                         EntryCategoryTile(category, category.id == selectedId, enabled, Modifier.weight(1f)) {
                             onSelect(category)
@@ -79,43 +79,39 @@ private fun EntryCategoryTile(
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
     Surface(
-        modifier.heightIn(min = 76.dp).clip(shape)
+        modifier.heightIn(min = 48.dp).clip(shape)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .testTag("entry-category-${category.id}"),
         shape = shape,
         color = if (selected) scheme.primaryContainer else scheme.surfaceContainerLow,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) scheme.primary else scheme.outlineVariant)
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
-            ) {
-                EntryCategoryBadge(category)
-                Text(
-                    category.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (selected) {
-                Surface(
-                    Modifier.align(Alignment.TopEnd).padding(5.dp).size(16.dp),
-                    shape = CircleShape,
-                    color = scheme.primary
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        EntryIcon(EntryGlyph.Check, Modifier.size(12.dp), color = scheme.onPrimary)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                EntryCategoryBadge(category, compact = true)
+                if (selected) {
+                    Surface(Modifier.align(Alignment.BottomEnd).size(11.dp), shape = CircleShape, color = scheme.primary) {
+                        Box(contentAlignment = Alignment.Center) {
+                            EntryIcon(EntryGlyph.Check, Modifier.size(9.dp), color = scheme.onPrimary)
+                        }
                     }
                 }
             }
+            Text(
+                category.name,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) scheme.onPrimaryContainer else scheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

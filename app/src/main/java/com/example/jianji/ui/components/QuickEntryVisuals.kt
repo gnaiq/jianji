@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 internal data class EntryPalette(val background: Color, val foreground: Color)
@@ -96,12 +97,23 @@ internal fun EntryIcon(
 }
 
 @Composable
-internal fun EntryBadge(glyph: EntryGlyph, tone: EntryTone, modifier: Modifier = Modifier) {
+internal fun EntryBadge(
+    glyph: EntryGlyph,
+    tone: EntryTone,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
     val palette = tone.palette()
-    Surface(modifier.size(32.dp), shape = RoundedCornerShape(10.dp), color = palette.background) {
-        Box(contentAlignment = Alignment.Center) { EntryIcon(glyph, color = palette.foreground) }
+    Surface(modifier.size(entryBadgeSize(compact)), shape = entryBadgeShape(compact), color = palette.background) {
+        Box(contentAlignment = Alignment.Center) {
+            EntryIcon(glyph, Modifier.size(if (compact) 16.dp else 20.dp), color = palette.foreground)
+        }
     }
 }
+
+internal fun entryBadgeSize(compact: Boolean): Dp = if (compact) 22.dp else 32.dp
+
+internal fun entryBadgeShape(compact: Boolean) = RoundedCornerShape(if (compact) 7.dp else 10.dp)
 
 @Composable
 internal fun EntryCard(
