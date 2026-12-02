@@ -47,16 +47,18 @@ internal fun AnnualPosterDialog(
     posterGenerator: PosterGenerator,
     loadTransactions: suspend () -> List<Transaction>,
     categories: List<Category>,
+    today: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit
 ) {
-    val today = LocalDate.now()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var transactions by remember { mutableStateOf<List<Transaction>?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(loadAttempt) {
+    LaunchedEffect(loadAttempt, today) {
+        transactions = null
+        loadFailed = false
         try {
             transactions = loadTransactions()
         } catch (e: CancellationException) {
@@ -68,6 +70,11 @@ internal fun AnnualPosterDialog(
 
     val years = remember(transactions, today) { AnnualPosterCalculator.years(transactions.orEmpty(), today) }
     var selectedYear by rememberSaveable { mutableIntStateOf(today.year) }
+    var lastTodayYear by rememberSaveable { mutableIntStateOf(today.year) }
+    LaunchedEffect(today.year) {
+        if (selectedYear == lastTodayYear || selectedYear > today.year) selectedYear = today.year
+        lastTodayYear = today.year
+    }
     var hideAmounts by rememberSaveable { mutableStateOf(false) }
     var preview by remember(transactions, categories, selectedYear, today, hideAmounts) {
         mutableStateOf<AnnualPosterPreview?>(null)
@@ -78,7 +85,7 @@ internal fun AnnualPosterDialog(
     var exporting by remember { mutableStateOf(false) }
     var pendingSave by remember { mutableStateOf<AnnualPosterContent?>(null) }
 
-    val previewYear = selectedYear
+    val previewYear = minOf(selectedYear, today.year)
     val previewHidden = hideAmounts
     LaunchedEffect(transactions, categories, previewYear, today, previewHidden, previewAttempt) {
         val rows = transactions ?: return@LaunchedEffect
@@ -130,7 +137,8 @@ internal fun AnnualPosterDialog(
     }
 
     fun exportableContent(): AnnualPosterContent? = preview?.takeIf {
-        it.bitmap != null && it.content.stats.year == selectedYear && it.content.hideAmounts == hideAmounts
+        it.bitmap != null && it.content.stats.year == selectedYear && it.content.hideAmounts == hideAmounts &&
+            (!it.content.stats.yearToDate || it.content.stats.through == today)
     }?.content
 
     val controlsEnabled = !exporting && pendingSave == null

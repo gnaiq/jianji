@@ -67,7 +67,6 @@ fun SettingsScreen(
     budgetVM: BudgetViewModel? = null,
     tagVM: TagViewModel? = null,
     settingsVM: SettingsViewModel? = null,
-    onDataCleared: () -> Unit = {},
     darkMode: Int = 0,
     onDarkModeChange: (Int) -> Unit = {},
     onOpenTags: () -> Unit = {},
@@ -113,11 +112,12 @@ fun SettingsScreen(
         }
     }
 
-    val updateManager = remember { UpdateManager(context) }
+    val updateManager = remember { UpdateManager(context.applicationContext) }
     val excelExportManager = remember { ExcelExportManager(context) }
     val posterGenerator = remember { PosterGenerator(context) }
     var updateStatus by remember { mutableStateOf("检查更新") }
-    var downloadProgress by remember { mutableIntStateOf(0) }
+    var downloadProgress by remember { mutableIntStateOf(-1) }
+    var updateBusy by remember { mutableStateOf(false) }
 
     var destination by rememberSaveable { mutableStateOf(SettingsDestination.Main) }
     BackHandler(enabled = destination != SettingsDestination.Main) { destination = SettingsDestination.Main }
@@ -202,7 +202,7 @@ fun SettingsScreen(
             SettingsCard(
                 icon = Icons.Default.AccountBalance,
                 title = "预算设置",
-                subtitle = "设定月度/年度预算上限",
+                subtitle = "设置月度、年度总预算和分类预算",
                 onClick = { showBudgetDialog = true }
             )
         }
@@ -276,10 +276,11 @@ fun SettingsScreen(
             SettingsSubScaffold(title = "关于 & 更新", onBack = { destination = SettingsDestination.Main }) {
                 aboutSection(
                     scope = scope,
-                    context = context,
                     updateManager = updateManager,
                     updateStatus = updateStatus,
                     onUpdateStatusChange = { updateStatus = it },
+                    updateBusy = updateBusy,
+                    onUpdateBusyChange = { updateBusy = it },
                     downloadProgress = downloadProgress,
                     onDownloadProgressChange = { downloadProgress = it }
                 )
@@ -290,22 +291,50 @@ fun SettingsScreen(
     // === Dialogs ===
 
     if (showClearDialog) {
+        var clearing by remember { mutableStateOf(false) }
+        var clearError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { showClearDialog = false },
+            onDismissRequest = { if (!clearing) showClearDialog = false },
             title = { Text("确认清除") },
-            text = { Text("将清空全部交易、分类、账户、预算、周期交易与模板，并恢复为默认分类与默认账户（应用设置如深色模式将保留）。此操作不可撤销！") },
-            confirmButton = {
-                Button(onClick = { onDataCleared(); showClearDialog = false }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                    Text("确认清除")
+            text = {
+                Column {
+                    Text("清空账本前会先保存一份备份。确认清除全部账本数据并恢复默认分类与账户？")
+                    clearError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
-            dismissButton = { TextButton(onClick = { showClearDialog = false }) { Text("取消") } }
+            confirmButton = {
+                Button(
+                    enabled = !clearing && settingsVM != null,
+                    onClick = {
+                        ensureStoragePermission {
+                            if (showClearDialog && !clearing) {
+                                clearing = true
+                                clearError = null
+                                settingsVM?.clearAllData { error ->
+                                    clearing = false
+                                    clearError = error
+                                    if (error == null) {
+                                        showClearDialog = false
+                                        Toast.makeText(context, "已清空账本并保存操作前备份", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(if (clearing) "正在清除…" else "确认清除") }
+            },
+            dismissButton = {
+                TextButton(enabled = !clearing, onClick = { showClearDialog = false }) { Text("取消") }
+            }
         )
     }
 
     if (showBudgetDialog) {
         BudgetSettingsDialog(
             budgetVM = budgetVM,
+            categories = categories,
+            manageAllBudgets = true,
             onDismiss = { showBudgetDialog = false }
         )
     }
@@ -366,10 +395,12 @@ fun SettingsScreen(
     }
 
     if (showPosterDialog) {
+        val today = transactionVM?.today?.collectAsStateWithLifecycle()?.value ?: LocalDate.now()
         AnnualPosterDialog(
             posterGenerator = posterGenerator,
             loadTransactions = { transactionVM?.getAllTransactionsSnapshot().orEmpty() },
             categories = categories,
+            today = today,
             onDismiss = { showPosterDialog = false }
         )
     }

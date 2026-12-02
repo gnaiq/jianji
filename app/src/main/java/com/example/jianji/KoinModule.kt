@@ -37,7 +37,7 @@ val appModule = module {
     // ViewModels - 按领域拆分
     viewModel { TransactionViewModel(androidApplication(), get(), get(), get(), get()) }
     viewModel { CategoryViewModel(get()) }
-    viewModel { AccountViewModel(get(), get()) }
+    viewModel { AccountViewModel(get()) }
     viewModel { BudgetViewModel(get(), get()) }
     viewModel { TagViewModel(get()) }
     viewModel { SettingsViewModel(androidApplication(), get(), get(), get(), get(), get(), get(), get(), get()) }

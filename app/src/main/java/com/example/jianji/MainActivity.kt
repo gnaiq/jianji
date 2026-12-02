@@ -31,17 +31,30 @@ import timber.log.Timber
 
 class MainActivity : ComponentActivity() {
     private val recurringProcessor: RecurringTransactionProcessor by inject()
+    private var recurringJob: kotlinx.coroutines.Job? = null
 
     override fun onStart() {
         super.onStart()
         processRecurringWhenReady()
     }
 
+    override fun onStop() {
+        recurringJob?.cancel()
+        recurringJob = null
+        super.onStop()
+    }
+
     private fun processRecurringWhenReady() {
-        lifecycleScope.launch {
+        recurringJob?.cancel()
+        recurringJob = lifecycleScope.launch {
             try {
                 (application as JianjiApplication).databaseReady.await()
-                recurringProcessor.processDue()
+                while (true) {
+                    recurringProcessor.processDue()
+                    val now = java.time.ZonedDateTime.now()
+                    val nextDay = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+                    kotlinx.coroutines.delay(java.time.Duration.between(now, nextDay).toMillis().coerceAtLeast(1))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -66,15 +79,14 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("关闭") { _, _ -> crashFile.delete() }
                 .show()
         }
-        // 更新后清理安装包与缓存：安装完成时会标记，下次冷启动在此执行真正的清除
-        try {
-            val up = getSharedPreferences("jianji_update", MODE_PRIVATE)
-            if (up.getBoolean("pending_clear", false)) {
-                up.edit().putBoolean("pending_clear", false).apply()
-                UpdateManager(this).clearUpdateCache()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                UpdateManager(this@MainActivity).clearInstalledUpdate()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "启动时清理更新缓存失败")
             }
-        } catch (e: Exception) {
-            Timber.w(e, "启动时清理更新缓存失败")
         }
 
         setContent {

@@ -6,6 +6,9 @@ import com.example.jianji.core.backup.BackupScheduler
 import com.example.jianji.data.CategoryRepository
 import com.example.jianji.data.AccountRepository
 import com.example.jianji.data.JianjiDatabase
+import com.example.jianji.data.RecurringWork
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -55,6 +58,23 @@ class JianjiApplication : Application() {
         val db = JianjiDatabase.getDatabase(this)
         initializeLedger()
         observeLedgerChanges(db)
+        applicationScope.launch {
+            try {
+                databaseReady.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "账本未就绪，稍后重新登记周期交易")
+            }
+            db.recurringTransactionDao().observeHasActive().distinctUntilChanged()
+                .retryWhen { error, _ ->
+                    if (error is CancellationException) throw error
+                    Timber.w(error, "无法读取周期规则")
+                    kotlinx.coroutines.delay(30_000)
+                    true
+                }
+                .collect { active -> RecurringWork.schedule(this@JianjiApplication, active) }
+        }
     }
 
     @Synchronized

@@ -223,31 +223,29 @@ fun LazyListScope.dataManagementSection(
     item {
         SettingsCard(
             icon = Icons.Default.Backup,
-            title = "CSV 备份",
-            subtitle = "导出 CSV 格式到下载目录",
+            title = "CSV 导出",
+            subtitle = "导出流水供表格查看，换机恢复请使用 JSON 备份",
             onClick = {
                 ensureStoragePermission {
                     scope.launch {
                         try {
-                            val all = transactionVM?.getAllTransactionsSnapshot() ?: emptyList()
+                            val all = transactionVM?.getAllTransactionsSnapshot().orEmpty()
                             if (all.isEmpty()) {
-                                Toast.makeText(context, "暂无数据可备份", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "暂无流水可导出", Toast.LENGTH_SHORT).show()
                                 return@launch
                             }
-                            val csv = buildString {
-                            appendLine("ID,日期,类型,分类ID,金额,描述")
-                            all.sortedByDescending { it.date }.forEach { tx ->
-                                appendLine("${tx.id},${tx.date},${tx.type},${tx.categoryId},${tx.amountCents / 100.0},${tx.description}")
+                            val fileName = "简记流水_${LocalDate.now()}.csv"
+                            val savedName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                BackupStorage.save(context, fileName, "text/csv", com.example.jianji.core.io.transactionCsv(all))
                             }
+                            Toast.makeText(context, "导出成功: $savedName", Toast.LENGTH_SHORT).show()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "导出失败: ${e.message}", Toast.LENGTH_SHORT).show()
                         }
-                        val fileName = "简记备份_${LocalDate.now()}.csv"
-                        val savedName = BackupStorage.save(context, fileName, "text/csv", csv)
-                        Toast.makeText(context, "备份成功: $savedName", Toast.LENGTH_SHORT).show()
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "备份失败: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
             }
         )
     }
@@ -275,10 +273,11 @@ fun LazyListScope.dataManagementSection(
 // ======== 关于 & 更新分区 ========
 fun LazyListScope.aboutSection(
     scope: CoroutineScope,
-    context: Context,
     updateManager: UpdateManager,
     updateStatus: String,
     onUpdateStatusChange: (String) -> Unit,
+    updateBusy: Boolean,
+    onUpdateBusyChange: (Boolean) -> Unit,
     downloadProgress: Int,
     onDownloadProgressChange: (Int) -> Unit
 ) {
@@ -289,40 +288,30 @@ fun LazyListScope.aboutSection(
             icon = Icons.Default.SystemUpdate,
             title = updateStatus,
             subtitle = "当前版本: ${BuildConfig.VERSION_NAME}",
+            enabled = !updateBusy,
             onClick = {
-                onUpdateStatusChange("检查中...")
-                scope.launch {
-                    val result = updateManager.checkForUpdate()
-                    result.onSuccess { info ->
-                        if (info == null) {
-                            onUpdateStatusChange("当前已是最新版本")
-                        } else {
-                            onUpdateStatusChange("发现新版本 v${info.versionName}，开始下载…")
-                            onDownloadProgressChange(0)
-                            try {
-                                updateManager.downloadAndInstall(info.downloadUrl) { p ->
-                                    onDownloadProgressChange(p)
-                                    onUpdateStatusChange("正在下载更新：$p%")
+                if (!updateBusy) {
+                    onUpdateBusyChange(true)
+                    onUpdateStatusChange("正在检查更新…")
+                    scope.launch {
+                        try {
+                            when (updateManager.checkAndInstall { progress ->
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    onDownloadProgressChange(progress)
+                                    onUpdateStatusChange("正在下载更新：$progress%")
                                 }
-                                onUpdateStatusChange("下载完成，正在安装…")
-                                onDownloadProgressChange(0)
-                            } catch (e: Exception) {
-                                onUpdateStatusChange("下载失败: ${e.message ?: "未知错误"}")
-                                onDownloadProgressChange(0)
+                            }) {
+                                UpdateManager.Outcome.AlreadyLatest -> onUpdateStatusChange("当前已是最新版本")
+                                UpdateManager.Outcome.AwaitingInstall -> onUpdateStatusChange("等待系统安装确认；取消后可重试")
+                                UpdateManager.Outcome.Busy -> Unit
                             }
-                        }
-                    }.onFailure { e ->
-                        // 检查失败，但本机可能已下好安装包 → 直接复用安装
-                        if (updateManager.hasLocalApk()) {
-                            onUpdateStatusChange("检测到本机已有新版本安装包，正在安装…")
-                            updateManager.installLocalApk()
-                        } else {
-                            onUpdateStatusChange("检查失败: ${e.message}")
-                            Toast.makeText(
-                                context,
-                                "可前往 GitHub 手动下载：${updateManager.releasesUrl()}",
-                                Toast.LENGTH_LONG
-                            ).show()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            onUpdateStatusChange(e.message ?: "更新失败，请重试")
+                        } finally {
+                            onDownloadProgressChange(-1)
+                            onUpdateBusyChange(false)
                         }
                     }
                 }
@@ -330,7 +319,7 @@ fun LazyListScope.aboutSection(
         )
     }
 
-    if (downloadProgress in 1..99) {
+    if (updateBusy && downloadProgress in 0..99) {
         item {
             LinearProgressIndicator(
                 progress = { downloadProgress / 100f },

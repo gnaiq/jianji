@@ -10,8 +10,7 @@ import kotlinx.coroutines.launch
  * 账户管理 ViewModel：账户 CRUD、默认账户设置。
  */
 class AccountViewModel(
-    private val accountRepo: AccountRepository,
-    private val transactionRepository: TransactionRepository
+    private val accountRepo: AccountRepository
 ) : ViewModel() {
 
     val allAccounts: StateFlow<List<Account>> = accountRepo.observeAll()
@@ -25,12 +24,7 @@ class AccountViewModel(
         viewModelScope.launch { accountRepo.update(account) }
     }
 
-    fun deleteAccountCascade(account: Account) {
-        viewModelScope.launch {
-            transactionRepository.reassignAccountToNull(account.id)
-            accountRepo.delete(account)
-        }
-    }
+    suspend fun deleteAccount(account: Account) = accountRepo.delete(account)
 
     fun setDefaultAccount(id: Long) {
         viewModelScope.launch { accountRepo.setDefault(id) }

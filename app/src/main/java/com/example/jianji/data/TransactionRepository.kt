@@ -83,12 +83,6 @@ class TransactionRepository(private val transactionDao: TransactionDao) {
 
     suspend fun deleteAll() = transactionDao.deleteAll()
 
-    // 删除账户前，将该账户下的交易 accountId 置空（解绑），避免悬空引用
-    suspend fun reassignAccountToNull(accountId: Long) {
-        transactionDao.clearAccount(accountId)
-        transactionDao.clearToAccount(accountId)
-    }
-
     // 高频分类：按交易笔数降序取各类型 top categoryId
     suspend fun getTopCategoryIdsByType(type: TransactionType): List<Long> =
         transactionDao.getTopCategoryUsagesByType(type).map { it.categoryId }
@@ -101,24 +95,20 @@ class TransactionRepository(private val transactionDao: TransactionDao) {
     suspend fun getAllSnapshot(): List<Transaction> = transactionDao.getAllSnapshot()
 
     // 预算进度计算
-    suspend fun getBudgetProgress(
-        year: Int,
-        month: Int,
-        budget: Budget?,
-        categoryId: Long? = null
-    ): BudgetProgress {
-        if (budget == null) return BudgetProgress(0.0, 0.0, 0.0)
-        val ym = YearMonth.of(year, month)
-        val start = ym.atDay(1).atStartOfDay()
-        val end = ym.plusMonths(1).atDay(1).atStartOfDay()
-        val spent = if (categoryId != null) {
-            transactionDao.getSumByCategoryAndType(categoryId, TransactionType.EXPENSE, start, end) ?: 0.0
+    suspend fun getBudgetProgress(budget: Budget, today: java.time.LocalDate = java.time.LocalDate.now()): BudgetProgress {
+        val first = YearMonth.of(budget.year, if (budget.period == BudgetPeriod.YEARLY) 1 else budget.month)
+        val last = if (budget.period == BudgetPeriod.YEARLY) first.plusYears(1) else first.plusMonths(1)
+        val start = first.atDay(1).atStartOfDay()
+        val end = minOf(last.atDay(1), today.plusDays(1)).atStartOfDay()
+        val spent = if (end <= start) 0.0 else if (budget.categoryId != null) {
+            transactionDao.getSumByCategoryAndType(budget.categoryId, TransactionType.EXPENSE, start, end) ?: 0.0
         } else {
             transactionDao.getSumByType(TransactionType.EXPENSE, start, end) ?: 0.0
         }
-        val budgetCents = budget.amountCents / 100.0
-        return BudgetProgress(spent, budgetCents, if (budgetCents > 0) spent / budgetCents else 0.0)
+        val limit = budget.amountCents / 100.0
+        return BudgetProgress(spent, limit, if (limit > 0) spent / limit else 0.0)
     }
+
 }
 
 data class BudgetProgress(

@@ -6,6 +6,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.example.jianji.data.*
 import com.example.jianji.core.backup.AutoBackup
+import com.example.jianji.core.common.MoneyExpression
+import com.example.jianji.core.common.computeRecurringNextRun
+import com.example.jianji.core.common.nextRecurringOccurrence
+import com.example.jianji.data.RecurringWork
+import java.time.LocalDateTime
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,12 +39,9 @@ class SettingsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // -- Templates --
-    fun addTemplate(template: QuickTemplate) {
-        viewModelScope.launch { templateRepo.insert(template) }
-    }
-
-    fun updateTemplate(template: QuickTemplate) {
-        viewModelScope.launch { templateRepo.update(template) }
+    suspend fun addTemplate(template: QuickTemplate) = database.withTransaction {
+        validateRule(template.categoryId, template.type, template.amountCents, template.accountId)
+        templateRepo.insert(template)
     }
 
     fun deleteTemplate(template: QuickTemplate) {
@@ -55,16 +57,54 @@ class SettingsViewModel(
     }
 
     // -- Recurring --
-    fun addRecurring(tx: RecurringTransaction) {
-        viewModelScope.launch { recurringRepo.insert(tx) }
+    suspend fun saveRecurring(rule: RecurringTransaction) {
+        database.withTransaction {
+            validateRule(rule.categoryId, rule.type, rule.amountCents, rule.accountId)
+            require(rule.interval in 1..120 && rule.dayOfMonth in 1..31 &&
+                rule.monthOfYear in 1..12 && rule.dayOfWeek in 1..7) { "周期设置无效" }
+
+            if (rule.id == 0L) {
+                recurringRepo.insert(rule.copy(nextRunDate = nextDate(rule, LocalDateTime.now(), allowToday = true)))
+            } else {
+                val current = requireNotNull(recurringRepo.getById(rule.id)) { "该周期规则已不存在" }
+                val sameSchedule = current.frequency == rule.frequency && current.interval == rule.interval &&
+                    current.dayOfMonth == rule.dayOfMonth && current.monthOfYear == rule.monthOfYear &&
+                    current.dayOfWeek == rule.dayOfWeek
+                val nextRun = if (sameSchedule) current.nextRunDate
+                    else nextDate(rule, LocalDateTime.now(), allowToday = false)
+                recurringRepo.update(rule.copy(nextRunDate = nextRun, isActive = current.isActive, createdAt = current.createdAt))
+            }
+        }
+        RecurringWork.runSoon(getApplication())
     }
 
-    fun updateRecurring(tx: RecurringTransaction) {
-        viewModelScope.launch { recurringRepo.update(tx) }
+    suspend fun setRecurringActive(id: Long, active: Boolean) {
+        database.withTransaction {
+            val rule = requireNotNull(recurringRepo.getById(id)) { "该周期规则已不存在" }
+            if (active != rule.isActive) {
+                if (active) validateRule(rule.categoryId, rule.type, rule.amountCents, rule.accountId)
+                val next = if (active) nextDate(rule, LocalDateTime.now(), allowToday = false) else rule.nextRunDate
+                recurringRepo.update(rule.copy(isActive = active, nextRunDate = next))
+            }
+        }
+        if (active) RecurringWork.runSoon(getApplication())
     }
 
-    fun deleteRecurring(tx: RecurringTransaction) {
-        viewModelScope.launch { recurringRepo.delete(tx) }
+    suspend fun deleteRecurring(rule: RecurringTransaction) = recurringRepo.delete(rule)
+
+    private fun nextDate(rule: RecurringTransaction, now: LocalDateTime, allowToday: Boolean): LocalDateTime {
+        val first = computeRecurringNextRun(rule.frequency, rule.dayOfMonth, rule.interval, rule.dayOfWeek, rule.monthOfYear, now)
+        return if (!allowToday && !first.isAfter(now)) nextRecurringOccurrence(first, rule) else first
+    }
+
+    private suspend fun validateRule(categoryId: Long, type: TransactionType, cents: Long, accountId: Long?) {
+        require(cents in 1..MoneyExpression.MAX_CENTS) { "金额超出可记账范围" }
+        require(type != TransactionType.TRANSFER) { "请选择收入或支出" }
+        val category = database.categoryDao().getById(categoryId)
+        require(category != null && !category.isSystem && category.type.name == type.name) {
+            "请选择和收支类型一致的分类"
+        }
+        require(accountId == null || database.accountDao().getById(accountId) != null) { "所选账户已不存在" }
     }
 
     fun deleteAllRecurring() {
@@ -86,11 +126,20 @@ class SettingsViewModel(
      *
      * 破坏性操作前先落一份「操作前快照」备份，该文件不参与自动备份轮转，给误操作留后悔药。
      */
-    fun clearAllData() {
+    fun clearAllData(onResult: (String?) -> Unit) {
         if (!clearing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            try { performClear() }
-            finally { clearing.set(false) }
+            val error = try {
+                performClear()
+                null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: "清除失败，原账本已保留"
+            } finally {
+                clearing.set(false)
+            }
+            onResult(error)
         }
     }
 
@@ -98,9 +147,11 @@ class SettingsViewModel(
      * 实际清除逻辑（单 Room 事务），抽离为 suspend 以便单测直接调用，
      * 避免依赖 viewModelScope 的调度，测试可确定性地等待完成。
      */
-    internal suspend fun performClear() {
-        AutoBackup.snapshotBeforeDestructive(getApplication(), "清除数据前")
+    internal suspend fun performClear(
+        snapshot: suspend () -> Unit = { AutoBackup.snapshotBeforeDestructive(getApplication(), "清除数据前") }
+    ) {
         database.withTransaction {
+            snapshot()
             transactionRepository.deleteAll()
             budgetRepo.deleteAll()
             categoryRepo.deleteAll()

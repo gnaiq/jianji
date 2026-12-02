@@ -12,24 +12,23 @@ import com.example.jianji.data.JianjiDatabase
 import com.example.jianji.data.TransactionType
 import java.text.NumberFormat
 import java.time.LocalDate
-import java.time.YearMonth
 import java.util.Locale
 
 class JianjiWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val db = JianjiDatabase.getDatabase(context)
-        val now = YearMonth.now()
-        val start = now.atDay(1).atStartOfDay()
-        val end = now.plusMonths(1).atDay(1).atStartOfDay()
-        val todayStart = LocalDate.now().atStartOfDay()
-        val tomorrowStart = LocalDate.now().plusDays(1).atStartOfDay()
+        val day = LocalDate.now()
+        val start = day.withDayOfMonth(1).atStartOfDay()
+        val todayStart = day.atStartOfDay()
+        val tomorrowStart = day.plusDays(1).atStartOfDay()
 
-        val monthExpense = db.transactionDao().getSumByType(TransactionType.EXPENSE, start, end) ?: 0.0
-        val monthIncome = db.transactionDao().getSumByType(TransactionType.INCOME, start, end) ?: 0.0
+        val monthExpense = db.transactionDao().getSumByType(TransactionType.EXPENSE, start, tomorrowStart) ?: 0.0
+        val monthIncome = db.transactionDao().getSumByType(TransactionType.INCOME, start, tomorrowStart) ?: 0.0
         val todayExpense = db.transactionDao().getSumByType(TransactionType.EXPENSE, todayStart, tomorrowStart) ?: 0.0
 
         val nf = NumberFormat.getNumberInstance(Locale.getDefault()).apply {
-            minimumFractionDigits = 0; maximumFractionDigits = 0
+            minimumFractionDigits = 2
+            maximumFractionDigits = 2
         }
 
         provideContent {

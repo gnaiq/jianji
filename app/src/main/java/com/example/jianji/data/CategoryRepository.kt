@@ -9,6 +9,7 @@ class CategoryRepository(private val dao: CategoryDao) {
     companion object {
         /** 「未分类」兜底系统分类名（删除普通分类时交易改挂到此） */
         const val UNCLASSIFIED_NAME = "未分类"
+        const val TRANSFER_NAME = "转账"
     }
     fun getAllCategories(): Flow<List<Category>> = dao.getAllCategories()
     suspend fun getBySystemName(name: String): Category? = dao.getBySystemName(name)
@@ -19,15 +20,8 @@ class CategoryRepository(private val dao: CategoryDao) {
 
     suspend fun insertCategory(category: Category): Long = dao.insert(category)
     suspend fun updateCategory(category: Category) = dao.update(category)
-    suspend fun deleteCategory(category: Category) {
-        // 修复 B1-4/B5-6：禁止删除系统分类（如「转账」，被转账交易引用）；
-        // 普通分类删除前，把其下「可见」交易改挂「未分类」兜底分类，回收站记录保留不动。
-        if (category.isSystem) return
-        // B7-5：删除父分类前，把其直接子分类升为一级（parentId=0），避免子分类变成孤儿
-        dao.promoteChildrenToRoot(category.id)
-        reassignTransactionsToUncategorized(category.id)
-        dao.delete(category)
-    }
+    suspend fun deleteCategory(category: Category, includeChildren: Boolean = false) =
+        dao.deleteSafely(category.id, includeChildren)
 
     /**
      * 设置分类的父节点（B7-2 分类树完整性约束）：
@@ -51,33 +45,6 @@ class CategoryRepository(private val dao: CategoryDao) {
         dao.update(category.copy(parentId = newParentId))
     }
 
-    /**
-     * 保证存在「未分类」系统兜底分类，返回其 id。删除普通分类时把交易改挂到此分类，
-     * 避免交易丢失（修复 B1-4 转账误删 / B5-6 回收站穿透删除）。
-     */
-    suspend fun ensureUncategorized(): Long {
-        val existing = dao.getBySystemName(UNCLASSIFIED_NAME)
-        if (existing != null) return existing.id
-        return dao.insert(
-            Category(
-                name = UNCLASSIFIED_NAME,
-                icon = "❓",
-                color = "#9E9E9E",
-                type = CategoryType.EXPENSE,
-                isDefault = false,
-                isSystem = true,
-                sortOrder = 998,
-                parentId = 0
-            )
-        )
-    }
-
-    /** 把某分类下全部交易（含回收站软删记录）改挂「未分类」兜底分类，
-     *  避免删分类时子记录外键悬空被 FK 约束拒绝（回收站记录数不变，仅 categoryId 改挂） */
-    suspend fun reassignTransactionsToUncategorized(categoryId: Long) {
-        val target = ensureUncategorized()
-        dao.reassignCategory(categoryId, target)
-    }
     suspend fun getDefaultCategories(): List<Category> = dao.getDefaultCategories()
     suspend fun deleteAll() = dao.deleteAll()
     suspend fun getCount(): Int = dao.getCount()
@@ -135,7 +102,7 @@ class CategoryRepository(private val dao: CategoryDao) {
         // 系统分类：转账（供账户间转账引用，不在用户分类列表展示）
         dao.insert(
             Category(
-                name = "转账",
+                name = TRANSFER_NAME,
                 icon = "🔄",
                 color = "#6200EE",
                 type = CategoryType.EXPENSE,

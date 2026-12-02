@@ -5,14 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -31,10 +33,10 @@ class UpdateManager(private val context: Context) {
     )
 
     companion object {
+        private val updateLock = Mutex()
         private const val GITHUB_API = "https://api.github.com/repos/gnaiq/jianji/releases/latest"
     }
 
-    private val updatePrefs by lazy { context.getSharedPreferences("jianji_update", Context.MODE_PRIVATE) }
     private val cancelled = AtomicBoolean(false)
 
     /**
@@ -42,8 +44,12 @@ class UpdateManager(private val context: Context) {
      * 返回 null 表示当前已是最新版。
      */
     suspend fun checkForUpdate(): Result<ReleaseInfo?> = withContext(Dispatchers.IO) {
+        val connection = try {
+            URL(GITHUB_API).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
         try {
-            val connection = URL(GITHUB_API).openConnection() as HttpURLConnection
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.setRequestProperty("User-Agent", "jianji-android")
             connection.setRequestProperty("Cache-Control", "no-cache, no-store")
@@ -66,7 +72,6 @@ class UpdateManager(private val context: Context) {
             val json = JSONObject(body)
             val tagName = json.getString("tag_name")
             // tagName 格式: v1.2.0
-            val releaseName = json.optString("name", tagName)
             val releaseBody = json.optString("body", "")
 
             val assets = json.getJSONArray("assets")
@@ -100,6 +105,8 @@ class UpdateManager(private val context: Context) {
             } else {
                 Result.success(ReleaseInfo(latestVersion, downloadUrl, releaseBody, apkSize))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val msg = when (e) {
                 is java.net.UnknownHostException -> "无法连接更新服务器（网络受限或被拦截）"
@@ -107,6 +114,8 @@ class UpdateManager(private val context: Context) {
                 else -> e.message ?: "未知错误"
             }
             Result.failure(Exception(msg))
+        } finally {
+            connection.disconnect()
         }
     }
 
@@ -118,68 +127,92 @@ class UpdateManager(private val context: Context) {
     private fun isNewerVersion(current: String, latest: String): Boolean =
         compareVersionNewer(current, latest)
 
-    /**
-     * 通过 HttpURLConnection 直接下载 APK（绕过 DownloadManager 的 file:// URI 暴露问题），
-     * 下载完成后用 FileProvider 触发安装。下载与检查更新走同一网络通路。
-     */
-    suspend fun downloadAndInstall(url: String, onProgress: (Int) -> Unit = {}) = withContext(Dispatchers.IO) {
-        cancelled.set(false)
-        val apkFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "jianji_update.apk")
-        if (apkFile.exists()) apkFile.delete()
+    internal sealed interface Outcome {
+        data object AlreadyLatest : Outcome
+        data object AwaitingInstall : Outcome
+        data object Busy : Outcome
+    }
 
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+    internal suspend fun checkAndInstall(onProgress: suspend (Int) -> Unit): Outcome {
+        if (!updateLock.tryLock()) return Outcome.Busy
+        try {
+            cancelled.set(false)
+            val file = withContext(Dispatchers.IO) {
+                val cached = updateFile()
+                val release = checkForUpdate()
+                val info = release.getOrNull()
+                when {
+                    info != null && cached.isFile && readApkVersion(context.packageManager, cached)?.name == info.versionName -> {
+                        installBlockedReason(cached)?.let { throw IllegalStateException(it) }
+                        cached
+                    }
+                    info != null -> download(info, cached, onProgress)
+                    release.isFailure && cached.isFile && installBlockedReason(cached) == null -> cached
+                    release.isFailure -> throw requireNotNull(release.exceptionOrNull())
+                    else -> null
+                }
+            } ?: return Outcome.AlreadyLatest
+            ensureDownloadActive()
+            withContext(Dispatchers.Main) { installApk(file) }
+            return Outcome.AwaitingInstall
+        } finally {
+            updateLock.unlock()
+        }
+    }
+
+    private fun updateFile() =
+        File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "jianji_update.apk")
+
+    private suspend fun download(info: ReleaseInfo, apk: File, onProgress: suspend (Int) -> Unit): File {
+        val temporary = File(apk.parentFile, "jianji_update.part.apk")
+        val connection = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
             setRequestProperty("User-Agent", "jianji-android")
             instanceFollowRedirects = true
         }
         try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw Exception("下载服务器返回错误码 ${connection.responseCode}")
+            check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+                "下载服务器返回错误码 ${connection.responseCode}"
             }
-            val total = connection.contentLengthLong
+            val total = info.apkSize.takeIf { it > 0 } ?: connection.contentLengthLong
+            onProgress(0)
             connection.inputStream.use { input ->
-                apkFile.outputStream().use { output ->
+                temporary.outputStream().use { output ->
                     val buffer = ByteArray(8192)
-                    var copied = 0L
-                    var read: Int
-                    while (input.read(buffer).also { read = it } != -1) {
-                        if (cancelled.get()) {
-                            output.flush()
-                            apkFile.delete()
-                            throw Exception("已取消下载")
-                        }
+                    var bytes = 0L
+                    var previous = -1
+                    while (true) {
+                        ensureDownloadActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
                         output.write(buffer, 0, read)
-                        copied += read
-                        if (total > 0) onProgress((copied * 100 / total).toInt())
+                        bytes += read
+                        if (total > 0) {
+                            val progress = (bytes * 100 / total).coerceIn(0, 99).toInt()
+                            if (progress != previous) onProgress(progress)
+                            previous = progress
+                        }
                     }
-                    output.flush()
                 }
             }
-            // 完整性校验：防止网络中断产生的残缺 APK 被当作“低版本”误判
-            if (total > 0 && apkFile.length() != total) {
-                apkFile.delete()
-                throw Exception("下载文件不完整（已下载 ${apkFile.length()} / $total 字节），请重试或前往 GitHub 手动下载")
-            }
+            ensureDownloadActive()
+            check(temporary.length() > 0 && (total <= 0 || temporary.length() == total)) { "下载文件不完整，请重试" }
+            val downloaded = readApkVersion(context.packageManager, temporary)
+            check(downloaded?.name == info.versionName) { "安装包版本与发布版本不一致" }
+            installBlockedReason(temporary)?.let { throw IllegalStateException(it) }
+            check(temporary.renameTo(apk)) { "无法保存更新安装包" }
             onProgress(100)
+            return apk
         } finally {
             connection.disconnect()
+            temporary.delete()
         }
+    }
 
-        if (apkFile.length() == 0L) {
-            throw Exception("下载内容为空，可能网络被拦截")
-        }
-
-        val blocked = installBlockedReason(apkFile)
-        if (blocked != null) {
-            withContext(Dispatchers.Main) {
-                Toast.makeText(context, blocked, Toast.LENGTH_LONG).show()
-            }
-            return@withContext
-        }
-
-        withContext(Dispatchers.Main) { installApk(apkFile) }
-        markUpdateInstalled()
+    private suspend fun ensureDownloadActive() {
+        currentCoroutineContext().ensureActive()
+        check(!cancelled.get()) { "已取消下载" }
     }
 
     /**
@@ -244,27 +277,11 @@ class UpdateManager(private val context: Context) {
             val installedVc = PackageInfoCompat.getLongVersionCode(installed)
             val installedName = installed.versionName ?: ""
 
-            // 3) 与“检查更新”保持同一判定口径：以 versionName 语义比较为准。
-            //    下载包 versionName 比已装更新 → 视为合法更新，放行（最终交由系统校验）。
-            //    仅当下载包 versionName 不新于已装时，才判定为降级/同版本而拦截。
-            val downgrade = if (apkVer.name.isNotEmpty() && installedName.isNotEmpty()) {
+            val blockedByCode = apkVer.code > 0 && installedVc > 0 && apkVer.code <= installedVc
+            val blockedByName = apkVer.name.isNotEmpty() && installedName.isNotEmpty() &&
                 !isNewerVersion(installedName, apkVer.name)
-            } else {
-                apkVer.code > 0 && apkVer.code <= installedVc
-            }
-            if (downgrade) {
-                val apkTag = if (apkVer.name.isNotEmpty()) "v${apkVer.name}" else "code ${apkVer.code}"
-                val insTag = if (installedName.isNotEmpty()) "v$installedName" else "code $installedVc"
-                // 精确定位：是“发布版确实更旧”，还是“设备上是本地/调试构建且版本号偏高”
-                val higherLocal = apkVer.code > 0 && installedVc > apkVer.code
-                return if (higherLocal) {
-                    "无法安装：你设备当前版本 versionCode($installedVc) 高于要安装的发布版(${apkVer.code})。\n" +
-                            "这通常是因为设备上装的是本地/调试构建（versionCode 偏高），并非正式版 bug。\n" +
-                            "解决方法：先卸载当前应用，再安装正式版；或本地开发时不要把 versionCode 设得高于已发布版本。"
-                } else {
-                    "无法安装：下载的安装包($apkTag) 不高于已安装版本($insTag)，系统禁止降级或同版本覆盖安装。\n" +
-                            "请先卸载当前应用，再安装正式版；或前往 GitHub 手动下载：${releasesUrl()}"
-                }
+            if (blockedByCode || blockedByName) {
+                return "安装包 v${apkVer.name}（${apkVer.code}）无法覆盖当前 v$installedName（$installedVc）。请保留账本并重新检查更新"
             }
 
             // 4) 签名一致性（单独读取签名，不干扰版本号的可靠读取）
@@ -292,59 +309,6 @@ class UpdateManager(private val context: Context) {
         return certs.map { md.digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }.toSet()
     }
 
-    /** 本机是否已存在此前下载好的**真正新于当前版本**的安装包（防止上次更新残留的同级/旧包被误判） */
-    fun hasLocalApk(): Boolean {
-        val f = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "jianji_update.apk")
-        if (!f.exists() || f.length() == 0L) return false
-        val apkVer = readApkVersion(context.packageManager, f) ?: return false
-        if (apkVer.code <= 0) return false
-        val installedVc = try {
-            PackageInfoCompat.getLongVersionCode(
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            )
-        } catch (e: Exception) {
-            Timber.w(e, "hasLocalApk 读取已装版本号失败，回退为 0L")
-            0L
-        }
-        return apkVer.code > installedVc
-    }
-
-    /** 安装本机已下载好的更新安装包（检查更新失败但仍已下好包时复用） */
-    fun installLocalApk() {
-        val f = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "jianji_update.apk")
-        if (!f.exists()) {
-            Toast.makeText(context, "未找到本地安装包", Toast.LENGTH_SHORT).show()
-            return
-        }
-        // 自检：本地 APK 版本是否真正新于已装版本（防止上次更新残留的同级/旧包被误装）
-        val apkVer = readApkVersion(context.packageManager, f)
-        if (apkVer != null && apkVer.code > 0) {
-            val installedVc = try {
-                PackageInfoCompat.getLongVersionCode(
-                    context.packageManager.getPackageInfo(context.packageName, 0)
-                )
-            } catch (e: Exception) {
-                Timber.w(e, "installLocalApk 读取已装版本号失败，回退为 0L")
-                0L
-            }
-            if (apkVer.code <= installedVc) {
-                f.delete()
-                Toast.makeText(context,
-                    "本地安装包版本不新于当前已装版本，已自动清理残留文件",
-                    Toast.LENGTH_LONG
-                ).show()
-                return
-            }
-        }
-        val reason = installBlockedReason(f)
-        if (reason != null) {
-            Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
-            return
-        }
-        installApk(f)
-        markUpdateInstalled()
-    }
-
     /** 手动下载地址 */
     fun releasesUrl(): String = "https://github.com/gnaiq/jianji/releases"
 
@@ -352,52 +316,31 @@ class UpdateManager(private val context: Context) {
      * 使用 FileProvider 安装 APK
      */
     private fun installApk(file: File) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
-
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            check(context.packageManager.canRequestPackageInstalls()) {
+                "安装包已保留。请在系统设置允许简记安装未知应用后重试"
+            }
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
         }
         try {
             context.startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(
-                context,
-                "已下载更新，请点击通知或到下载目录手动安装",
-                Toast.LENGTH_LONG
-            ).show()
+        } catch (e: android.content.ActivityNotFoundException) {
+            throw IllegalStateException("无法打开系统安装器，安装包已保留", e)
         }
     }
 
-    /** 取消正在进行的下载（由“检查更新”界面取消按钮调用，P2-2b） */
     fun cancelDownload() { cancelled.set(true) }
 
-    /** 更新成功后调用：标记待清理，下次冷启动由 MainActivity 执行真正的缓存清理 */
-    fun markUpdateInstalled() {
-        updatePrefs.edit().putBoolean("pending_clear", true).apply()
+    fun clearInstalledUpdate() {
+        val apk = updateFile()
+        if (!apk.isFile) return
+        val downloaded = readApkVersion(context.packageManager, apk) ?: return
+        val installed = PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(context.packageName, 0))
+        if (downloaded.code in 1..installed) apk.delete()
     }
 
-    /**
-     * 清除所有更新包与更新缓存数据（APK 安装包 + 私有缓存目录中相关文件）。
-     * 由“检查更新”流程在安装完成后标记，于下次应用冷启动时执行
-     * （P2-2 收尾 + 用户新增要求：更新后清除所有更新包和更新缓存包数据）。
-     */
-    fun clearUpdateCache() {
-        try {
-            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            val apk = File(dir, "jianji_update.apk")
-            if (apk.exists()) apk.delete()
-            context.cacheDir?.listFiles()?.forEach { f ->
-                if (f.name.contains("jianji_update", ignoreCase = true) || f.name.endsWith(".apk", ignoreCase = true)) {
-                    f.delete()
-                }
-            }
-        } catch (e: Exception) {
-            Timber.w(e, "清理更新缓存失败")
-        }
-    }
 }

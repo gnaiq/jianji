@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.DecimalFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.zip.ZipEntry
@@ -31,7 +30,6 @@ class ExcelExportManager(private val context: Context) {
         val sortedTx = transactions.sortedByDescending { it.date }
         val catMap = categories.associateBy { it.id }
         val accMap = accounts.associateBy { it.id }
-        val df = DecimalFormat("#,##0.00")
         val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
         val now = LocalDate.now()
 
@@ -44,7 +42,7 @@ class ExcelExportManager(private val context: Context) {
         val sheetRows = StringBuilder()
 
         // Header
-        val headers = listOf("ID", "日期", "类型", "分类", "金额", "描述", "账户")
+        val headers = listOf("ID", "日期", "类型", "分类", "金额", "描述", "账户 / 转出账户", "转入账户")
         fun cell(c: Int, value: String, isNumber: Boolean = false, style: Int = if (c == 0) 1 else 0) {
             val si = if (isNumber) "" else " t=\"s\""
             sheetRows.append("<c r=\"${colLetter(c)}${1}\"$si><v>${if (isNumber) value else sharedStrings.indexOf(value)}</v></c>")
@@ -67,7 +65,7 @@ class ExcelExportManager(private val context: Context) {
             sharedStrings.add(dateStr)
             sheetRows.append("<c r=\"B$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(dateStr)}</v></c>")
 
-            val typeStr = if (tx.type == TransactionType.EXPENSE) "支出" else "收入"
+            val typeStr = transactionExportType(tx.type)
             sharedStrings.add(typeStr)
             sheetRows.append("<c r=\"C$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(typeStr)}</v></c>")
 
@@ -75,7 +73,7 @@ class ExcelExportManager(private val context: Context) {
             sharedStrings.add(catStr)
             sheetRows.append("<c r=\"D$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(catStr)}</v></c>")
 
-            sheetRows.append("<c r=\"E$rowNum\"><v>${tx.amountCents / 100.0}</v></c>")
+            sheetRows.append("<c r=\"E$rowNum\"><v>${com.example.jianji.core.common.MoneyExpression.formatCents(tx.amountCents)}</v></c>")
 
             sharedStrings.add(tx.description)
             sheetRows.append("<c r=\"F$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(tx.description)}</v></c>")
@@ -84,6 +82,10 @@ class ExcelExportManager(private val context: Context) {
             sharedStrings.add(accStr)
             sheetRows.append("<c r=\"G$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(accStr)}</v></c>")
 
+            val destination = if (tx.type == TransactionType.TRANSFER) tx.toAccountId?.let { accMap[it]?.name }.orEmpty() else ""
+            sharedStrings.add(destination)
+            sheetRows.append("<c r=\"H$rowNum\" t=\"s\"><v>${sharedStrings.indexOf(destination)}</v></c>")
+
             sheetRows.append("</row>")
         }
 
@@ -91,7 +93,7 @@ class ExcelExportManager(private val context: Context) {
         val sharedStringsXml = buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
             append("<sst count=\"${sharedStrings.size}\" uniqueCount=\"${sharedStrings.size}\" xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
-            sharedStrings.forEach { s -> append("<si><t>${esc(s)}</t></si>") }
+            sharedStrings.forEach { s -> append("<si><t xml:space=\"preserve\">${esc(s)}</t></si>") }
             append("</sst>")
         }
 
@@ -107,6 +109,7 @@ class ExcelExportManager(private val context: Context) {
             append("<col min=\"5\" max=\"5\" width=\"14\" bestFit=\"true\"/>")
             append("<col min=\"6\" max=\"6\" width=\"30\" bestFit=\"true\"/>")
             append("<col min=\"7\" max=\"7\" width=\"14\" bestFit=\"true\"/>")
+            append("<col min=\"8\" max=\"8\" width=\"18\" bestFit=\"true\"/>")
             append("</cols>")
             append("<sheetData>")
             append(sheetRows.toString())

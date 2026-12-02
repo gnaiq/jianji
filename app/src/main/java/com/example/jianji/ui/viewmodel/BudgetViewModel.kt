@@ -19,8 +19,8 @@ class BudgetViewModel(
         budgetRepo.observeTotalBudget(yearMonth.year, yearMonth.monthValue)
             .map { it?.amountCents?.toDouble()?.div(100.0) ?: 0.0 }
 
-    suspend fun getMonthlyBudgetEntity(yearMonth: YearMonth): Budget? =
-        budgetRepo.getTotalBudget(yearMonth.year, yearMonth.monthValue)
+    suspend fun getBudget(categoryId: Long?, year: Int, month: Int, period: BudgetPeriod): Budget? =
+        budgetRepo.getBudget(categoryId, year, month, period)
 
     suspend fun setBudget(budget: Budget) {
         budgetRepo.setBudget(budget)
@@ -30,9 +30,8 @@ class BudgetViewModel(
         budgetRepo.delete(budget)
     }
 
-    suspend fun getBudgetProgress(year: Int, month: Int, budget: Budget?, categoryId: Long? = null): BudgetProgress {
-        return transactionRepository.getBudgetProgress(year, month, budget, categoryId)
-    }
+    suspend fun getBudgetProgress(budget: Budget): BudgetProgress =
+        transactionRepository.getBudgetProgress(budget)
 
     fun deleteAll() {
         viewModelScope.launch { budgetRepo.deleteAll() }

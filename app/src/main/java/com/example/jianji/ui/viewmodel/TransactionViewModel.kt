@@ -5,14 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.example.jianji.data.*
-import com.example.jianji.core.common.DateUtils
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.YearMonth
 
 /**
  * 交易核心 ViewModel：交易 CRUD、回收站、当月/当日汇总。
@@ -49,19 +47,19 @@ class TransactionViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // 当月收支（SQL SUM + date 索引下推，月份边界自动切换）
-    val monthlyIncome: StateFlow<Double> = currentMonthFlow()
-        .flatMapLatest { ym ->
+    val monthlyIncome: StateFlow<Double> = today
+        .flatMapLatest { day ->
             transactionRepository.observeSumByType(
-                TransactionType.INCOME, ym.atDay(1).atStartOfDay(), ym.plusMonths(1).atDay(1).atStartOfDay()
+                TransactionType.INCOME, day.withDayOfMonth(1).atStartOfDay(), day.plusDays(1).atStartOfDay()
             )
         }
         .map { it ?: 0.0 }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
-    val monthlyExpense: StateFlow<Double> = currentMonthFlow()
-        .flatMapLatest { ym ->
+    val monthlyExpense: StateFlow<Double> = today
+        .flatMapLatest { day ->
             transactionRepository.observeSumByType(
-                TransactionType.EXPENSE, ym.atDay(1).atStartOfDay(), ym.plusMonths(1).atDay(1).atStartOfDay()
+                TransactionType.EXPENSE, day.withDayOfMonth(1).atStartOfDay(), day.plusDays(1).atStartOfDay()
             )
         }
         .map { it ?: 0.0 }
@@ -96,12 +94,18 @@ class TransactionViewModel(
             } else {
                 transaction.accountId
             }
+            if (accountId != null) require(accountRepo.getById(accountId) != null) { "所选账户已不存在" }
             if (transaction.type == TransactionType.TRANSFER) {
-                require(accountId != null && accountRepo.getById(accountId) != null) { "转出账户已不存在" }
+                require(accountId != null) { "转出账户已不存在" }
                 require(transaction.toAccountId?.let { accountRepo.getById(it) } != null) { "转入账户已不存在" }
             }
             val tx = transaction.copy(
                 accountId = accountId,
+                categoryId = if (transaction.type == TransactionType.TRANSFER) {
+                    requireNotNull(database.categoryDao().getBySystemName(CategoryRepository.TRANSFER_NAME)) {
+                        "转账分类不可用"
+                    }.id
+                } else transaction.categoryId,
                 toAccountId = transaction.toAccountId.takeIf { transaction.type == TransactionType.TRANSFER }
             )
             val id = if (tx.id == 0L) {
@@ -134,28 +138,18 @@ class TransactionViewModel(
         viewModelScope.launch { transactionRepository.deleteAll() }
     }
 
-    fun reassignAccountToNull(accountId: Long) {
-        viewModelScope.launch { transactionRepository.reassignAccountToNull(accountId) }
-    }
-
     // -- 时间边界 Flow --
-    private fun currentMonthFlow(): Flow<YearMonth> = flow {
-        while (true) {
-            val (start, end) = DateUtils.currentMonthRange()
-            emit(YearMonth.from(start.toLocalDate()))
-            val waitMs = Duration.between(LocalDateTime.now(), end).toMillis()
-            delay(if (waitMs > 0) waitMs else 1000L)
-        }
-    }
-
     private fun currentDayFlow(): Flow<LocalDate> = flow {
         while (true) {
-            val (start, end) = DateUtils.todayRange()
-            emit(start.toLocalDate())
-            val waitMs = Duration.between(LocalDateTime.now(), end).toMillis()
-            delay(if (waitMs > 0) waitMs else 1000L)
+            val now = java.time.ZonedDateTime.now()
+            val date = now.toLocalDate()
+            emit(date)
+            val nextDay = date.plusDays(1).atStartOfDay(now.zone)
+            val waitMs = Duration.between(now, nextDay).toMillis()
+            delay(waitMs.coerceIn(1, 60_000))
         }
-    }
+    }.distinctUntilChanged()
+
 }
 
 /**
