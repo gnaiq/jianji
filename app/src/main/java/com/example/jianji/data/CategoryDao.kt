@@ -65,4 +65,33 @@ interface CategoryDao {
     // B7-5：删除父分类时，将其子分类升为一级（parentId 置 0），保留数据不丢
     @Query("UPDATE categories SET parentId = 0 WHERE parentId = :parentId")
     suspend fun promoteChildrenToRoot(parentId: Long)
+
+    @Query("""
+        SELECT EXISTS(SELECT 1 FROM budgets WHERE categoryId IN (:ids))
+            OR EXISTS(SELECT 1 FROM recurring_transactions WHERE categoryId IN (:ids))
+            OR EXISTS(SELECT 1 FROM quick_templates WHERE categoryId IN (:ids))
+    """)
+    suspend fun hasCategoryDependencies(ids: List<Long>): Boolean
+
+    @androidx.room.Transaction
+    suspend fun deleteSafely(categoryId: Long, includeChildren: Boolean) {
+        val category = getById(categoryId) ?: return
+        if (category.isSystem) return
+        val children = getChildren(category.id)
+        val removed = if (includeChildren) children.filterNot { it.isSystem } + category else listOf(category)
+        require(removed.map { it.id }.chunked(250).none { hasCategoryDependencies(it) }) {
+            "该分类或其小类被预算、周期规则或快捷模板使用，请先调整关联"
+        }
+        val fallbackId = getBySystemName(CategoryRepository.UNCLASSIFIED_NAME)?.id ?: insert(
+            Category(
+                name = CategoryRepository.UNCLASSIFIED_NAME, icon = "❓", color = "#9E9E9E",
+                type = CategoryType.EXPENSE, isSystem = true, sortOrder = 998
+            )
+        )
+        for (row in removed) {
+            promoteChildrenToRoot(row.id)
+            reassignCategory(row.id, fallbackId)
+            delete(row)
+        }
+    }
 }

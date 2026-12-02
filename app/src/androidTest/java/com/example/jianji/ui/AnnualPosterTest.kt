@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -33,6 +34,7 @@ import com.example.jianji.data.TransactionType
 import com.example.jianji.ui.screens.settings.AnnualPosterDialog
 import java.io.IOException
 import java.time.LocalDate
+import java.time.LocalDateTime
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -83,6 +85,23 @@ class AnnualPosterTest {
         waitForDescription("金额已隐藏")
         compose.onNodeWithContentDescription(longCategory, substring = true).assertExists()
         assertTrue(compose.onAllNodesWithContentDescription("¥", substring = true).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun openPreviewRefreshesCutoffAndFollowsTheCurrentYear() {
+        val clock = mutableStateOf(LocalDate.of(2025, 12, 31))
+        val rows = listOf(expense(2025, 100), expense(2026, 200).copy(date = LocalDateTime.of(2026, 1, 1, 0, 0)))
+        compose.setContent {
+            val context = LocalContext.current
+            val generator = remember { PosterGenerator(context.applicationContext) }
+            MaterialTheme {
+                AnnualPosterDialog(generator, { rows }, categories, today = clock.value, onDismiss = {})
+            }
+        }
+        waitForDescription("截至 2025-12-31")
+        compose.runOnIdle { clock.value = LocalDate.of(2026, 1, 1) }
+        waitForDescription("截至 2026-01-01")
+        compose.onNodeWithContentDescription("总支出 ¥2.00", substring = true).assertExists()
     }
 
     @Test

@@ -90,7 +90,7 @@ class DataImportManagerTest {
             )
         )
 
-        val result = manager.importFromJson(gson.toJson(data), db)
+        val result = manager.importFromJson(serializeCompleteBackup(data), db)
 
         assertTrue("应为全量恢复", result.isFullRestore)
         assertEquals(2, result.transactionCount)
@@ -131,7 +131,7 @@ class DataImportManagerTest {
             )
         )
 
-        val result = manager.importFromJson(gson.toJson(data), db)
+        val result = manager.importFromJson(serializeCompleteBackup(data), db)
 
         assertTrue("version=3 应为全量恢复", result.isFullRestore)
         assertEquals(2, db.tagDao().getAll().size)
@@ -200,7 +200,7 @@ class DataImportManagerTest {
             )
         )
 
-        val result = manager.importFromJson(gson.toJson(data), db)
+        val result = manager.importFromJson(serializeCompleteBackup(data), db)
 
         // 交易：1 合法 + 2 坏；周期：1 合法 + 2 坏 -> 共 4 条跳过
         assertEquals(1, result.transactionCount)
@@ -241,7 +241,7 @@ class DataImportManagerTest {
             )
         )
 
-        manager.importFromJson(gson.toJson(data), db)
+        manager.importFromJson(serializeCompleteBackup(data), db)
 
         val restored = db.transactionDao().getAllSnapshot()
         assertEquals(1, restored.size)
@@ -276,11 +276,13 @@ class DataImportManagerTest {
                 CategoryImport(id = 1, name = "转账", type = "EXPENSE", icon = "🔄"),
                 CategoryImport(id = 2, name = "餐饮", type = "EXPENSE")
             ),
+            accounts = listOf(AccountImport(id = 1, name = "转出"), AccountImport(id = 2, name = "转入")),
             transactions = listOf(
-                TransactionImport(id = 1, categoryId = 1, amount = 100.0, type = "TRANSFER", date = "2026-04-15T12:00:00")
+                TransactionImport(id = 1, categoryId = 1, accountId = 1, toAccountId = 2, amount = 100.0,
+                    type = "TRANSFER", date = "2026-04-15T12:00:00")
             )
         )
-        manager.importFromJson(gson.toJson(data), db)
+        manager.importFromJson(serializeCompleteBackup(data), db)
         val restored = db.categoryDao().getAllCategories().first()
         val transfer = restored.find { it.name == "转账" }
         assertTrue("「转账」应升级为系统分类", transfer != null && transfer.isSystem)
@@ -337,7 +339,11 @@ class DataImportManagerTest {
             TagRepository(db.tagDao()),
             db
         )
-        settingsVM.performClear()
+        val failed = runCatching { settingsVM.performClear { throw java.io.IOException("磁盘不可写") } }
+        assertTrue(failed.exceptionOrNull() is java.io.IOException)
+        assertEquals(1, db.transactionDao().getAllSnapshot().size)
+        assertEquals(1, db.tagDao().getAll().size)
+        settingsVM.performClear { }
 
         // 分类应被重置为默认（含系统转账），数量 > 0
         val cats = db.categoryDao().getAllCategories().first()
@@ -346,5 +352,67 @@ class DataImportManagerTest {
         assertEquals(0, db.tagDao().getAll().size)
         // 交易应被清空
         assertEquals(0, db.transactionDao().getAllSnapshot().size)
+    }
+
+    @Test
+    fun rejectsFutureVersionAndMissingTablesWithoutChangingLedger() = runBlocking {
+        val id = db.categoryDao().insert(Category(name = "原分类", type = CategoryType.EXPENSE))
+        db.transactionDao().insert(Transaction(categoryId = id, amountCents = 925,
+            type = TransactionType.EXPENSE, date = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)))
+        for (version in listOf(4, 200)) {
+            val rejected = runCatching {
+                manager.importFromJson("""{"version":$version,"categories":[{"id":5,"name":"另一套分类"}],"transactions":[]}""", db)
+            }
+            assertTrue(rejected.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(listOf(925L), db.transactionDao().getAllSnapshot().map { it.amountCents })
+        }
+    }
+
+    @Test
+    fun versionFourReportsInvalidAmountsAndSingleEndedTransfers() = runBlocking {
+        val date = "2026-04-15T12:00:00"
+        val data = ImportData(
+            version = 4,
+            categories = listOf(CategoryImport(id = 1, name = "餐饮")),
+            accounts = listOf(AccountImport(id = 1, name = "现金")),
+            transactions = listOf(
+                TransactionImport(id = 1, categoryId = 1, amountCents = 10, date = date),
+                TransactionImport(id = 2, categoryId = 1, amountCents = 0, date = date),
+                TransactionImport(id = 3, categoryId = 1, accountId = 1, toAccountId = 9,
+                    amountCents = 50, type = "TRANSFER", date = date)
+            )
+        )
+        val result = manager.importFromJson(serializeCompleteBackup(data), db)
+        assertEquals(2, result.skippedCount)
+        assertEquals(listOf(1L), db.transactionDao().getAllSnapshot().map { it.id })
+    }
+
+    @Test
+    fun restoreTakesTheSnapshotOfTheOriginalLedgerBeforeReplacingIt() = runBlocking {
+        val category = db.categoryDao().insert(Category(name = "原分类", type = CategoryType.EXPENSE))
+        db.transactionDao().insert(Transaction(categoryId = category, amountCents = 925,
+            type = TransactionType.EXPENSE, date = java.time.LocalDateTime.of(2026, 1, 1, 0, 0)))
+        val replacement = ImportData(
+            categories = listOf(CategoryImport(id = 1, name = "新分类")),
+            transactions = listOf(TransactionImport(id = 1, categoryId = 1, date = "2026-01-01T00:00:00", amountCents = 25))
+        )
+        var snapshot: ImportData? = null
+        manager.importFromJson(gson.toJson(replacement), db) {
+            snapshot = gson.fromJson(manager.generateExportJson(db), ImportData::class.java)
+        }
+        assertEquals(listOf<Long?>(925), snapshot?.transactions?.map { it.amountCents })
+        assertEquals(listOf(25L), db.transactionDao().getAllSnapshot().map { it.amountCents })
+    }
+
+    private fun serializeCompleteBackup(data: ImportData): String {
+        val version = data.version ?: return gson.toJson(data)
+        return gson.toJson(data.copy(
+            accounts = data.accounts.orEmpty(),
+            budgets = data.budgets.orEmpty(),
+            recurringTransactions = data.recurringTransactions.orEmpty(),
+            quickTemplates = data.quickTemplates.orEmpty(),
+            tags = if (version >= 3) data.tags.orEmpty() else null,
+            transactionTags = if (version >= 3) data.transactionTags.orEmpty() else null
+        ))
     }
 }

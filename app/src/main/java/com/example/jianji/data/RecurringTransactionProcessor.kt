@@ -27,7 +27,12 @@ internal class RecurringTransactionProcessor(private val database: JianjiDatabas
         val rule = rules.getById(ruleId) ?: return false
         if (!rule.isActive || rule.nextRunDate > now) return false
         check(rule.type != TransactionType.TRANSFER && rule.amountCents > 0)
-        val accountId = rule.accountId ?: database.accountDao().getDefault()?.id
+        val category = requireNotNull(database.categoryDao().getById(rule.categoryId)) { "周期规则的分类已不存在" }
+        require(!category.isSystem && category.type.name == rule.type.name) { "周期规则的分类与收支类型不一致" }
+        val accounts = database.accountDao()
+        val accountId = rule.accountId?.let { id ->
+            requireNotNull(accounts.getById(id)) { "周期规则的账户已不存在" }.id
+        } ?: accounts.getDefault()?.id
         val batch = ArrayList<Transaction>(BATCH_SIZE)
         var next = rule.nextRunDate
         while (next <= now && batch.size < BATCH_SIZE) {

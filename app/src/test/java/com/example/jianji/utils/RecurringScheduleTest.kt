@@ -36,4 +36,12 @@ class RecurringScheduleTest {
         val r = computeRecurringNextRun(RecurringFrequency.DAILY, 1, 1, 1, monthOfYear = 1, now = now)
         assertEquals(LocalDateTime.of(2026, 4, 16, 0, 0), r)
     }
+
+    @Test fun weeklyMonthlyAndYearlyAllUseTheMatchingCalendarDay() {
+        val now = LocalDateTime.of(2026, 3, 2, 12, 0)
+        val today = now.toLocalDate().atStartOfDay()
+        assertEquals(today, computeRecurringNextRun(RecurringFrequency.WEEKLY, 2, 1, dayOfWeek = 1, now = now))
+        assertEquals(today, computeRecurringNextRun(RecurringFrequency.MONTHLY, 2, 1, now = now))
+        assertEquals(today, computeRecurringNextRun(RecurringFrequency.YEARLY, 2, 1, monthOfYear = 3, now = now))
+    }
 }

@@ -28,210 +28,189 @@ import kotlinx.coroutines.launch
  * 从 SettingsScreen.kt 纯搬移，逻辑与状态提升方式未改动。
  */
 
-// ======== Import Dialog ========
+private data class RestoreInput(val name: String, val content: String)
+
 @Composable
 fun ImportDialog(
     ensureStoragePermission: (() -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var jsonText by remember { mutableStateOf("") }
-    var importing by remember { mutableStateOf(false) }
-    var backups by remember { mutableStateOf<List<BackupFileEntry>>(emptyList()) }
-    var showRestoreConfirm by remember { mutableStateOf(false) }
-    var selectedName by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val importer = remember { DataImportManager() }
+    var input by remember { mutableStateOf(RestoreInput("粘贴的 JSON", "")) }
+    var backups by remember { mutableStateOf<List<BackupFileEntry>>(emptyList()) }
+    var pending by remember { mutableStateOf<RestoreInput?>(null) }
+    var backupVersion by remember { mutableStateOf<Int?>(null) }
+    var locked by remember { mutableStateOf<RestoreInput?>(null) }
+    var passphrase by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
-    // 执行恢复：清空现有交易并按备份重新写入（替换语义）
-    val doImport: () -> Unit = {
-        if (jsonText.isNotBlank()) {
-            ensureStoragePermission {
-                importing = true
-                scope.launch {
-                    try {
-                        // 破坏性操作（覆盖现有全部数据）前先落一份「操作前快照」备份，
-                        // 命名前缀「简记备份_操作前_」不参与自动备份轮转，给误操作留后悔药（P1-8）
-                        AutoBackup.snapshotBeforeDestructive(context, "恢复备份前")
-                        val importer = DataImportManager()
-                        val result = importer.importFromJson(
-                            jsonText, JianjiDatabase.getDatabase(context.applicationContext), context
-                        )
-                        importing = false
-                        val ok = result.isFullRestore || result.transactionCount > 0 || result.categoryCount > 0
-                        if (ok) {
-                            val detail = if (result.isFullRestore) "（已恢复账户/预算/周期/模板）"
-                                else "（旧格式备份，仅恢复交易+分类）"
-                            val parts = mutableListOf<String>()
-                            if (result.transactionCount > 0) parts.add("${result.transactionCount} 笔交易")
-                            if (result.categoryCount > 0) parts.add("${result.categoryCount} 个分类")
-                            if (parts.isEmpty()) parts.add("账本设置")
-                            val skipNote = if (result.skippedReasons.isEmpty()) "" else {
-                                val reasons = result.skippedReasons.entries.joinToString("、") { (reason, count) -> "$reason $count 条" }
-                                "，跳过 ${result.skippedCount} 条（$reasons）"
-                            }
-                            Toast.makeText(context, "恢复成功，导入 ${parts.joinToString("、")}$detail$skipNote", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        } else {
-                            Toast.makeText(context, "未导入数据，请检查文件格式", Toast.LENGTH_SHORT).show()
-                        }
-                    } catch (e: Exception) {
-                        importing = false
-                        Toast.makeText(context, "恢复失败: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
+    fun runOperation(defaultError: String, action: suspend () -> Unit) {
+        if (working) return
+        working = true
+        error = null
+        scope.launch {
+            try {
+                action()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message?.takeIf { e is IllegalArgumentException || e is java.io.IOException } ?: defaultError
+            } finally {
+                working = false
             }
         }
     }
 
-    // 自动检测共享下载目录中的备份文件（卸载后保留）
-    LaunchedEffect(Unit) {
-        backups = BackupStorage.list(context)
-    }
-
-    // 加密备份的口令解对话框状态
-    var decryptPass by remember { mutableStateOf("") }
-    var showDecrypt by remember { mutableStateOf(false) }
-
-    fun tryDecrypt(raw: String): Boolean = try {
-        jsonText = BackupCrypto.decrypt(raw, decryptPass)
-        true
-    } catch (e: Exception) {
-        Toast.makeText(context, "解密失败：口令错误或文件损坏", Toast.LENGTH_SHORT).show()
-        false
-    }
-
-    val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        try {
-            val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.bufferedReader().readText()
-            } ?: return@rememberLauncherForActivityResult
-            if (BackupCrypto.isEncrypted(raw)) {
-                decryptPass = ""
-                showDecrypt = true
-                jsonText = raw // 暂存密文，解密成功后再覆盖为明文
+    fun select(uri: android.net.Uri, name: String? = null) {
+        runOperation("无法读取备份文件") {
+            val selected = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val label = name ?: context.contentResolver.query(
+                    uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+                )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null } ?: "所选备份文件"
+                RestoreInput(label, BackupStorage.read(context, uri))
+            }
+            if (BackupCrypto.isEncrypted(selected.content)) {
+                passphrase = ""
+                locked = selected
             } else {
-                jsonText = raw
+                input = selected
             }
-        } catch (e: Exception) {
-            Toast.makeText(context, "读取文件失败: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    if (showDecrypt) {
-        AlertDialog(
-            onDismissRequest = { showDecrypt = false },
-            title = { Text("输入备份口令") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("该备份已加密，请输入加密时设置的口令。", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
-                        value = decryptPass, onValueChange = { decryptPass = it },
-                        label = { Text("口令") }, singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (tryDecrypt(jsonText)) showDecrypt = false
-                }) { Text("解密") }
-            },
-            dismissButton = { TextButton(onClick = { showDecrypt = false }) { Text("取消") } }
-        )
+    LaunchedEffect(Unit) {
+        try {
+            backups = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                BackupStorage.list(context).filter { it.name.endsWith(".json", ignoreCase = true) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "无法列出备份，仍可手动选择文件"
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) select(uri)
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!working) onDismiss() },
         title = { Text("恢复备份") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (backups.isNotEmpty()) {
-                    Text("检测到以下备份（点击选择）", style = MaterialTheme.typography.labelMedium)
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                    ) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).padding(4.dp)
-                        ) {
-                            items(backups) { entry ->
-                                val sizeKb = (entry.size / 1024.0).let { if (it < 1) "<1" else "%.1f".format(it) }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        try {
-                                            jsonText = BackupStorage.read(context, entry.uri)
-                                            selectedName = entry.name
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, "读取失败: ${e.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(entry.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Text("${sizeKb}KB", style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                                }
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 144.dp)) {
+                        items(backups) { entry ->
+                            TextButton(enabled = !working, onClick = { select(entry.uri, entry.name) }) {
+                                Text(entry.name)
                             }
                         }
                     }
-                } else {
-                    Text("未检测到备份，可手动选择文件或粘贴 JSON 数据",
-                        style = MaterialTheme.typography.bodyMedium)
                 }
-                Button(onClick = { filePicker.launch("application/json") }) {
+                OutlinedButton(enabled = !working, onClick = { picker.launch("application/json") }) {
                     Text("选择备份文件")
                 }
-                // 大备份 JSON 直接塞进可编辑 TextField 会触发 Compose 布局超大文本导致 ANR（P1-6）：
-                // 仅用截断预览展示，完整内容仍保存在 jsonText 中用于导入；
-                // 超过 4000 字符改为只读，避免编辑/重排版时再次布局全量文本。
-                val jsonPreview = if (jsonText.length > 4000) {
-                    jsonText.take(4000) + "\n…(已截断显示，完整内容共 ${jsonText.length} 字符)"
-                } else jsonText
-                if (selectedName != null) {
-                    Text(
-                        "已选择备份：$selectedName（${jsonText.length} 字符）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                if (input.content.isNotBlank()) Text("来源：${input.name}")
                 OutlinedTextField(
-                    value = jsonPreview,
-                    onValueChange = { if (jsonText.length <= 4000) jsonText = it },
-                    readOnly = jsonText.length > 4000,
+                    value = if (input.content.length > 4000) input.content.take(4000) + "\n…（预览已截断）"
+                        else input.content,
+                    onValueChange = { input = RestoreInput("粘贴的 JSON", it) },
+                    readOnly = input.content.length > 4000,
+                    enabled = !working,
                     label = { Text("JSON 数据") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                    maxLines = 10
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 5
                 )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Button(
-                onClick = { showRestoreConfirm = true },
-                enabled = jsonText.isNotBlank() && !importing
-            ) { Text(if (importing) "恢复中..." else "恢复") }
+                enabled = input.content.isNotBlank() && !working,
+                onClick = {
+                    val selected = input
+                    if (BackupCrypto.isEncrypted(selected.content)) {
+                        passphrase = ""
+                        locked = selected
+                    } else runOperation("无法验证备份文件") {
+                        backupVersion = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            importer.validateBackupStructure(selected.content)
+                        }
+                        pending = selected
+                    }
+                }
+            ) { Text(if (working) "处理中…" else "检查并恢复") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        dismissButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("取消") } }
     )
 
-    if (showRestoreConfirm) {
+    locked?.let { selected ->
         AlertDialog(
-            onDismissRequest = { showRestoreConfirm = false },
-            title = { Text("确认恢复备份") },
-            text = { Text("恢复将清空当前所有交易记录并按备份重新写入，且不可撤销。确定要从该备份恢复吗？") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showRestoreConfirm = false
-                        doImport()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("确定恢复") }
+            onDismissRequest = { if (!working) locked = null },
+            title = { Text("解密 ${selected.name}") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        singleLine = true,
+                        label = { Text("备份口令") }
+                    )
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
             },
-            dismissButton = { TextButton(onClick = { showRestoreConfirm = false }) { Text("取消") } }
+            confirmButton = {
+                Button(enabled = passphrase.isNotBlank() && !working, onClick = {
+                    runOperation("解密失败，请检查口令和文件") {
+                        val plain = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            BackupCrypto.decrypt(selected.content, passphrase)
+                        }
+                        input = selected.copy(content = plain)
+                        passphrase = ""
+                        locked = null
+                    }
+                }) { Text("解密") }
+            },
+            dismissButton = { TextButton(enabled = !working, onClick = { locked = null }) { Text("取消") } }
+        )
+    }
+
+    pending?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("确认恢复备份") },
+            text = {
+                val scopeText = if ((backupVersion ?: 1) >= 2) "替换当前全部账本数据" else "替换当前交易和分类"
+                Text("将从「${selected.name}」$scopeText。恢复前会先保存操作前备份。")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pending = null
+                    ensureStoragePermission {
+                        runOperation("恢复失败，原数据已保留") {
+                            val result = importer.importFromJson(
+                                selected.content, JianjiDatabase.getDatabase(context.applicationContext), context
+                            ) {
+                                AutoBackup.snapshotBeforeDestructive(context, "恢复备份前")
+                            }
+                            if (!result.isFullRestore && result.transactionCount == 0 && result.categoryCount == 0) {
+                                error = "备份没有可恢复的数据"
+                            } else {
+                                val skipped = result.skippedReasons.entries.joinToString("、") { "${it.key} ${it.value} 条" }
+                                val note = if (skipped.isEmpty()) "" else "，跳过：$skipped"
+                                Toast.makeText(context, "已恢复 ${result.transactionCount} 笔交易和 ${result.categoryCount} 个分类$note", Toast.LENGTH_LONG).show()
+                                onDismiss()
+                            }
+                        }
+                    }
+                }) { Text("确定恢复") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("取消") } }
         )
     }
 }

@@ -128,7 +128,7 @@ fun AddTransactionDialog(
     val filteredCategories = categories.filter { it.type == ct && !it.isSystem }
     val filteredTemplates = templates.filter { it.type == selectedType }
     val selectedCategory = filteredCategories.find { it.id == selectedCategoryId }
-    val transferCategory = categories.firstOrNull { it.isSystem }
+    val transferCategory = categories.firstOrNull { it.isSystem && it.name == CategoryRepository.TRANSFER_NAME }
     val context = LocalContext.current
     val preferences = remember(context) {
         context.getSharedPreferences("quick_entry_categories", android.content.Context.MODE_PRIVATE)

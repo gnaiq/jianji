@@ -267,7 +267,19 @@ fun JianjiApp(
                         val ct = if (type == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
                         categoryVM.addCategory(name, icon, ct, parentId, color)
                     },
-                    onDeleteCategory = { categoryVM.deleteCategory(it) },
+                    onDeleteCategory = { category ->
+                        scope.launch {
+                            try {
+                                categoryVM.deleteCategory(category)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                snackbarHostState.showSnackbar(
+                                    (e as? IllegalArgumentException)?.message ?: "删除失败，原分类和流水已保留"
+                                )
+                            }
+                        }
+                    },
                     onUpdateCategory = { categoryVM.updateCategory(it) },
                     onMoveCategory = { category, delta -> categoryVM.moveCategory(category, delta) },
                     onBack = { navController.popBackStack() }
@@ -319,9 +331,6 @@ fun JianjiApp(
                     budgetVM = budgetVM,
                     tagVM = tagVM,
                     settingsVM = settingsVM,
-                    onDataCleared = {
-                        settingsVM.clearAllData()
-                    },
                     darkMode = darkMode,
                     onDarkModeChange = onDarkModeChange,
                     onOpenTags = { navController.navigate(Tab.TAGS.route) },

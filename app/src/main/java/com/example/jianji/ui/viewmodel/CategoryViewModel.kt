@@ -41,16 +41,8 @@ class CategoryViewModel(
         viewModelScope.launch { categoryRepository.moveCategory(category, delta) }
     }
 
-    fun deleteCategory(category: Category) {
-        viewModelScope.launch {
-            if (category.parentId == 0L) {
-                categoryRepository.getSiblings(category.type, category.id).forEach {
-                    categoryRepository.deleteCategory(it)
-                }
-            }
-            categoryRepository.deleteCategory(category)
-        }
-    }
+    suspend fun deleteCategory(category: Category) =
+        categoryRepository.deleteCategory(category, includeChildren = category.parentId == 0L)
 
     fun seedDefaults() {
         viewModelScope.launch { categoryRepository.seedDefaults() }

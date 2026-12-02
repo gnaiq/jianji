@@ -125,7 +125,28 @@ data class ImportResult(
     val skippedReasons: Map<String, Int> = emptyMap()
 )
 
+private const val CURRENT_BACKUP_VERSION = 4
+
 class DataImportManager {
+    internal fun validateBackupStructure(json: String): Int? {
+        val parsed = com.google.gson.JsonParser.parseString(json)
+        require(parsed.isJsonObject) { "备份必须是 JSON 对象" }
+        val root = parsed.asJsonObject
+        val rawVersion = root.get("version")
+        val version = if (rawVersion == null || rawVersion.isJsonNull) null else {
+            require(rawVersion.isJsonPrimitive && rawVersion.asJsonPrimitive.isNumber) { "备份版本无效" }
+            rawVersion.asString.toIntOrNull() ?: throw IllegalArgumentException("备份版本无效")
+        }
+        require(version == null || version in 1..CURRENT_BACKUP_VERSION) { "不支持的备份版本" }
+        val required = buildList {
+            addAll(listOf("transactions", "categories"))
+            if ((version ?: 1) >= 2) addAll(listOf("accounts", "budgets", "recurringTransactions", "quickTemplates"))
+            if ((version ?: 1) >= 3) addAll(listOf("tags", "transactionTags"))
+        }
+        require(required.all { root.get(it)?.isJsonArray == true }) { "备份缺少必要数据表或数据格式有误" }
+        return version
+    }
+
     suspend fun parseJson(json: String): ImportData? = withContext(Dispatchers.IO) {
         try {
             Gson().fromJson(json, ImportData::class.java)
@@ -176,7 +197,7 @@ class DataImportManager {
             budgets.isEmpty() && recurring.isEmpty() && templates.isEmpty() && tags.isEmpty() && crossRefs.isEmpty()
 
         fun toImportData(): ImportData = ImportData(
-            version = 4,
+            version = CURRENT_BACKUP_VERSION,
             transactions = transactions.map { t ->
                 TransactionImport(
                     id = t.id, categoryId = t.categoryId, accountId = t.accountId,
@@ -234,7 +255,7 @@ class DataImportManager {
      * 任意一步失败整笔回滚，绝不会出现「清完账却没有写回」的永久丢失。
      *
      * 兼容策略：
-     *  - 全量备份（version>=2）：清空并恢复全部表。version=2 的旧全量备份不含标签，
+     *  - 全量备份（version 2–4）：清空并恢复全部表。version=2 的旧全量备份不含标签，
      *    其 tags/transactionTags 为 null，恢复后标签表为空（与备份内容一致）。
      *  - 旧格式备份（无 version 字段）：仅恢复交易+分类，保留账户/预算/周期/模板/标签，
      *    避免恢复旧备份时意外清空这些表。
@@ -255,7 +276,8 @@ class DataImportManager {
     suspend fun importFromJson(
         json: String,
         db: JianjiDatabase,
-        context: Context? = null
+        context: Context? = null,
+        beforeReplace: suspend () -> Unit = {}
     ): ImportResult = withContext(Dispatchers.IO) {
         // 修复 P6-1：透明解密——若为加密备份（"v1:" 前缀）则用备份口令解密，
         // 失败抛异常交由上层提示用户；明文旧备份原样通过，向下兼容。
@@ -265,7 +287,8 @@ class DataImportManager {
         } else {
             json
         }
-        val data = parseJson(plain) ?: return@withContext ImportResult(0, false)
+        val version = validateBackupStructure(plain)
+        val data = requireNotNull(parseJson(plain)) { "无法解析备份数据" }
         val txs = data.transactions
         val cats = data.categories
         val hasOtherData = listOf(
@@ -273,9 +296,7 @@ class DataImportManager {
         ).any { !it.isNullOrEmpty() }
         if (txs.isEmpty() && cats.isEmpty() && !hasOtherData) return@withContext ImportResult(0, false)
 
-        // 判定放宽为 >=2：新增 version=4（含标签与系统分类）后仍须走全量恢复分支，
-        // 写死 ==2 会让 v3/v4 备份被当成旧格式，只恢复交易+分类（数据丢失）
-        val isFull = (data.version ?: 0) >= 2
+        val isFull = version != null && version >= 2
         // 无效记录（日期/类型非法）逐条跳过并计数，避免单条坏数据导致整笔导入回滚
         val skipped = linkedMapOf<String, Int>()
         fun recordSkipped(reason: String) {
@@ -286,9 +307,19 @@ class DataImportManager {
 
         db.withTransaction {
             val retainedCategories = if (isFull) emptyList() else {
-                val budgetCategoryIds = db.budgetDao().getAll().mapNotNullTo(HashSet()) { it.categoryId }
-                db.categoryDao().getAllSnapshot().filter { it.id in budgetCategoryIds }
+                val referenced = db.budgetDao().getAll().mapNotNullTo(HashSet()) { it.categoryId }
+                referenced.addAll(db.recurringTransactionDao().getAll().map { it.categoryId })
+                referenced.addAll(db.quickTemplateDao().getAll().map { it.categoryId })
+                val current = db.categoryDao().getAllSnapshot()
+                val incoming = cats.associateBy { it.id }
+                val parentIds = current.filter { it.id in referenced }.map { it.parentId }.toSet()
+                val retained = current.filter { it.id in referenced || it.id in parentIds }
+                require(retained.none { old ->
+                    incoming[old.id]?.let { it.name != old.name || it.type != old.type.name } == true
+                }) { "旧备份的分类编号与现有预算、周期规则或模板冲突，请先导出完整备份" }
+                retained
             }
+            beforeReplace()
             if (retainedCategories.isNotEmpty()) {
                 db.openHelper.writableDatabase.execSQL("PRAGMA defer_foreign_keys = ON")
             }
@@ -312,12 +343,8 @@ class DataImportManager {
             val transferName = "转账"
             var sawTransfer = false
             val categoryEntities = cats.map { c ->
-                val isSys = if (legacyMissingIsSystem && c.name == transferName) {
-                    sawTransfer = true
-                    true
-                } else {
-                    c.isSystem
-                }
+                val isSys = c.isSystem || (legacyMissingIsSystem && c.name == transferName)
+                if (isSys && c.name == transferName) sawTransfer = true
                 Category(
                     id = c.id ?: 0,
                     name = c.name,
@@ -330,7 +357,7 @@ class DataImportManager {
                     isSystem = isSys
                 )
             }
-            val finalCategories = if (legacyMissingIsSystem && !sawTransfer) {
+            val finalCategories = if (!sawTransfer && retainedCategories.none { it.name == transferName && it.isSystem }) {
                 categoryEntities + Category(
                     id = 0, name = transferName,
                     icon = "🔄", color = "#6200EE",
@@ -410,6 +437,7 @@ class DataImportManager {
             }
 
             val categoryIds = db.categoryDao().getAllSnapshot().mapTo(HashSet()) { it.id }
+            val transferCategoryId = db.categoryDao().getBySystemName(transferName)?.id
             val accountIds = db.accountDao().getAll().mapTo(HashSet()) { it.id }
             // 交易（最后写入，引用分类/账户已就位）；非法记录跳过并计数。
             // deletedAt 一并恢复，回收站软删交易恢复后仍在回收站（P1-7）。
@@ -430,34 +458,24 @@ class DataImportManager {
                         continue
                     }
                     val cents = t.amountCents ?: legacyAmountCents(t.amount)
-                    // Compatible with older application backups that retained transactions after an account was removed.
-                    val accountId = t.accountId.takeIf { it in accountIds }
-                    val toAccountId = t.toAccountId.takeIf { it in accountIds }
-                    if (data.version == null) {
-                        Transaction(
-                            categoryId = t.categoryId,
-                            amountCents = cents,
-                            type = type,
-                            date = date,
-                            accountId = accountId,
-                            toAccountId = toAccountId
-                        ).requireValidTransaction(enforceAmountLimit = false)
-                    }
-                    validTxs.add(
-                        Transaction(
-                            id = t.id ?: 0,
-                            categoryId = t.categoryId,
-                            accountId = t.accountId,
-                            toAccountId = t.toAccountId,
-                            amountCents = cents,
-                            type = type,
-                            description = t.description,
-                            date = date,
-                            createdAt = t.createdAt?.let { LocalDateTime.parse(it) } ?: LocalDateTime.now(),
-                            updatedAt = t.updatedAt?.let { LocalDateTime.parse(it) } ?: LocalDateTime.now(),
-                            deletedAt = t.deletedAt?.let { LocalDateTime.parse(it) }
-                        )
+                    val accountId = t.accountId?.takeIf { it in accountIds }
+                    val toAccountId = t.toAccountId?.takeIf { it in accountIds && type == TransactionType.TRANSFER }
+                    val row = Transaction(
+                        id = t.id ?: 0,
+                        categoryId = if (type == TransactionType.TRANSFER) requireNotNull(transferCategoryId) else t.categoryId,
+                        accountId = accountId,
+                        toAccountId = toAccountId,
+                        amountCents = cents,
+                        type = type,
+                        description = t.description,
+                        date = date,
+                        createdAt = t.createdAt?.let(LocalDateTime::parse) ?: LocalDateTime.now(),
+                        updatedAt = t.updatedAt?.let(LocalDateTime::parse) ?: LocalDateTime.now(),
+                        deletedAt = t.deletedAt?.let(LocalDateTime::parse)
                     )
+                    row.requireValidTransaction(enforceAmountLimit = false)
+                    require(t.accountId == null || accountId != null) { "交易账户无效" }
+                    validTxs.add(row)
                 } catch (e: DateTimeParseException) {
                     recordSkipped("交易日期无效")
                 } catch (e: Exception) {

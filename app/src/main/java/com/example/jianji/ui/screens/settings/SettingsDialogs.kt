@@ -40,20 +40,31 @@ import java.time.format.DateTimeFormatter
 fun BudgetSettingsDialog(
     budgetVM: BudgetViewModel?,
     month: YearMonth = YearMonth.now(),
+    categories: List<Category> = emptyList(),
+    manageAllBudgets: Boolean = false,
     onDismiss: () -> Unit
 ) {
-    var currentBudget by remember(month) { mutableStateOf<Budget?>(null) }
-    var budgetAmount by remember(month) { mutableStateOf("") }
-    var ready by remember(month) { mutableStateOf(false) }
-    var saving by remember(month) { mutableStateOf(false) }
-    var error by remember(month) { mutableStateOf<String?>(null) }
+    var selectedMonth by remember(month) { mutableStateOf(month) }
+    var period by remember { mutableStateOf(BudgetPeriod.MONTHLY) }
+    var categoryId by remember { mutableStateOf<Long?>(null) }
+    val budgetMonth = if (period == BudgetPeriod.YEARLY) 0 else selectedMonth.monthValue
+    val budgetYear = selectedMonth.year
+    var categoriesOpen by remember { mutableStateOf(false) }
+    var currentBudget by remember(categoryId, budgetYear, budgetMonth, period) { mutableStateOf<Budget?>(null) }
+    var budgetAmount by remember(categoryId, budgetYear, budgetMonth, period) { mutableStateOf("") }
+    var ready by remember(categoryId, budgetYear, budgetMonth, period) { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember(categoryId, budgetYear, budgetMonth, period) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(budgetVM, month) {
+    var budgetProgress by remember(categoryId, budgetYear, budgetMonth, period) { mutableStateOf<BudgetProgress?>(null) }
+
+    LaunchedEffect(budgetVM, categoryId, budgetYear, budgetMonth, period) {
         try {
-            currentBudget = budgetVM?.getMonthlyBudgetEntity(month)
+            currentBudget = budgetVM?.getBudget(categoryId, budgetYear, budgetMonth, period)
             budgetAmount = currentBudget?.amountCents?.let(MoneyExpression::formatCents).orEmpty()
             ready = budgetVM != null
+            budgetProgress = currentBudget?.let { budgetVM?.getBudgetProgress(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -86,8 +97,39 @@ fun BudgetSettingsDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("预算设置") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("${month.year}年${month.monthValue}月")
+            Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (manageAllBudgets) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(period == BudgetPeriod.MONTHLY, { period = BudgetPeriod.MONTHLY },
+                            enabled = !saving, label = { Text("月度") })
+                        FilterChip(period == BudgetPeriod.YEARLY, { period = BudgetPeriod.YEARLY },
+                            enabled = !saving, label = { Text("年度") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(enabled = !saving && budgetYear > 1900, onClick = {
+                            selectedMonth = if (period == BudgetPeriod.YEARLY) selectedMonth.minusYears(1) else selectedMonth.minusMonths(1)
+                        }) { Text("上一期") }
+                        Text(if (period == BudgetPeriod.YEARLY) "${budgetYear}年" else "${budgetYear}年${budgetMonth}月")
+                        TextButton(enabled = !saving && budgetYear < 9999, onClick = {
+                            selectedMonth = if (period == BudgetPeriod.YEARLY) selectedMonth.plusYears(1) else selectedMonth.plusMonths(1)
+                        }) { Text("下一期") }
+                    }
+                    Box {
+                        OutlinedButton(enabled = !saving, onClick = { categoriesOpen = true }) {
+                            Text(categories.firstOrNull { it.id == categoryId }?.name ?: "总预算")
+                        }
+                        DropdownMenu(expanded = categoriesOpen, onDismissRequest = { categoriesOpen = false }) {
+                            DropdownMenuItem(text = { Text("总预算") }, onClick = { categoryId = null; categoriesOpen = false })
+                            categories.filter { !it.isSystem && it.type == CategoryType.EXPENSE }.forEach { category ->
+                                DropdownMenuItem(text = { Text(category.name) }, onClick = { categoryId = category.id; categoriesOpen = false })
+                            }
+                        }
+                    }
+                    budgetProgress?.let { progress -> Text("已支出 ${com.example.jianji.ui.components.formatCurrency(progress.spent)}") }
+                } else {
+                    Text("${budgetYear}年${budgetMonth}月")
+                }
                 OutlinedTextField(
                     value = budgetAmount,
                     onValueChange = { if (it.length <= 21 && it.matches(Regex("[0-9]*[.]?[0-9]{0,2}"))) budgetAmount = it },
@@ -111,7 +153,7 @@ fun BudgetSettingsDialog(
                     val cents = amountCents ?: return@Button
                     writeBudget {
                         requireNotNull(budgetVM).setBudget(
-                            Budget(amountCents = cents, period = BudgetPeriod.MONTHLY, year = month.year, month = month.monthValue)
+                            Budget(categoryId = categoryId, amountCents = cents, period = period, year = budgetYear, month = budgetMonth)
                         )
                     }
                 }
@@ -137,15 +179,23 @@ fun AccountManagementDialog(accounts: List<Account>, accountVM: AccountViewModel
     var newName by remember { mutableStateOf("") }
     var newIcon by remember { mutableStateOf("💳") }
     var pendingDelete by remember { mutableStateOf<Account?>(null) }
+    var editing by remember { mutableStateOf<Account?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    val accountScope = rememberCoroutineScope()
+    val accountScroll = rememberScrollState()
+    LaunchedEffect(showAdd, accounts.size) {
+        if (showAdd) accountScroll.scrollTo(accountScroll.maxValue)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("账户管理") },
         text = {
-            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp).verticalScroll(accountScroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 accounts.forEach { acc ->
                     Card(
-                        modifier = Modifier.fillMaxWidth().clickable { },
+                        modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
                             containerColor = if (acc.isDefault) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surface
@@ -159,17 +209,29 @@ fun AccountManagementDialog(accounts: List<Account>, accountVM: AccountViewModel
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(acc.icon, style = MaterialTheme.typography.bodyLarge)
                                 Column {
-                                    Text(acc.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                                    Text(acc.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        editing = acc
+                                        newName = acc.name
+                                        newIcon = acc.icon
+                                        showAdd = true
+                                    })
                                     Text("余额 ¥%.2f".format(accountBalances[acc.id] ?: 0.0), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                                     if (acc.isDefault) Text("默认", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
-                            Row {
+                            Column(horizontalAlignment = Alignment.End) {
+                                TextButton(onClick = {
+                                    editing = acc
+                                    newName = acc.name
+                                    newIcon = acc.icon
+                                    showAdd = true
+                                }) { Text("编辑") }
                                 if (!acc.isDefault) {
                                     TextButton(onClick = { accountVM?.setDefaultAccount(acc.id) }) { Text("默认") }
                                 }
                                 if (accounts.size > 1 && !acc.isDefault) {
-                                    TextButton(onClick = { pendingDelete = acc },
+                                    TextButton(onClick = { deleteError = null; pendingDelete = acc },
                                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
                                 }
                             }
@@ -186,15 +248,27 @@ fun AccountManagementDialog(accounts: List<Account>, accountVM: AccountViewModel
                         }
                     }
                 } else {
-                    TextButton(onClick = { showAdd = true }) { Text("+ 添加账户") }
+                    TextButton(onClick = {
+                        editing = null
+                        newName = ""
+                        newIcon = "💳"
+                        showAdd = true
+                    }) { Text("+ 添加账户") }
                 }
             }
         },
         confirmButton = {
             if (showAdd) {
                 Button(onClick = {
-                    if (newName.isNotBlank()) { accountVM?.addAccount(newName, newIcon); showAdd = false; newName = "" }
-                }, enabled = newName.isNotBlank()) { Text("添加") }
+                    val name = newName.trim()
+                    if (name.isNotEmpty()) {
+                        val account = editing
+                        if (account == null) accountVM?.addAccount(name, newIcon)
+                        else accountVM?.updateAccount(account.copy(name = name, icon = newIcon))
+                        showAdd = false
+                        editing = null
+                    }
+                }, enabled = newName.isNotBlank()) { Text(if (editing == null) "添加" else "保存修改") }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
@@ -202,19 +276,32 @@ fun AccountManagementDialog(accounts: List<Account>, accountVM: AccountViewModel
 
     if (pendingDelete != null) {
         AlertDialog(
-            onDismissRequest = { pendingDelete = null },
+            onDismissRequest = { if (!deleting) pendingDelete = null },
             title = { Text("删除账户") },
-            text = { Text("删除「${pendingDelete?.name}」后，其下的交易将解除账户关联（不再归属任何账户），但交易本身不会被删除。确定继续？") },
+            text = { Text(deleteError ?: "只有未被流水、周期交易或模板使用的账户可删除。确认删除「${pendingDelete?.name}」？") },
             confirmButton = {
                 TextButton(
+                    enabled = !deleting && accountVM != null,
                     onClick = {
-                        accountVM?.deleteAccountCascade(pendingDelete!!)
-                        pendingDelete = null
+                        val account = pendingDelete ?: return@TextButton
+                        deleting = true
+                        accountScope.launch {
+                            try {
+                                accountVM?.deleteAccount(account)
+                                pendingDelete = null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                deleteError = (e as? IllegalArgumentException)?.message ?: "删除失败，请重试"
+                            } finally {
+                                deleting = false
+                            }
+                        }
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("删除") }
             },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
+            dismissButton = { TextButton(enabled = !deleting, onClick = { pendingDelete = null }) { Text("取消") } }
         )
     }
 }
@@ -233,7 +320,12 @@ fun TemplateManagementDialog(
     var tmpCatId by remember { mutableStateOf<Long?>(null) }
     var tmpType by remember { mutableStateOf(TransactionType.EXPENSE) }
     val tmpCt = if (tmpType == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
-    val filteredCats = categories.filter { it.type == tmpCt }
+    val filteredCats = categories.filter { it.type == tmpCt && !it.isSystem }
+    val templateAmount = MoneyExpression.evaluate(tmpAmount)?.let(MoneyExpression::toCents)
+    val templateCategory = filteredCats.firstOrNull { it.id == tmpCatId }
+    var templateSaving by remember { mutableStateOf(false) }
+    var templateError by remember { mutableStateOf<String?>(null) }
+    val templateScope = rememberCoroutineScope()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -270,19 +362,22 @@ fun TemplateManagementDialog(
                 }
                 if (showAdd) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { tmpType = TransactionType.INCOME }, modifier = Modifier.weight(1f),
+                        Button(onClick = { if (tmpType != TransactionType.INCOME) tmpCatId = null; tmpType = TransactionType.INCOME }, modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (tmpType == TransactionType.INCOME) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant)) { Text("收入") }
-                        Button(onClick = { tmpType = TransactionType.EXPENSE }, modifier = Modifier.weight(1f),
+                        Button(onClick = { if (tmpType != TransactionType.EXPENSE) tmpCatId = null; tmpType = TransactionType.EXPENSE }, modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (tmpType == TransactionType.EXPENSE) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.surfaceVariant)) { Text("支出") }
                     }
-                    OutlinedTextField(value = tmpAmount, onValueChange = { tmpAmount = it }, label = { Text("金额") },
+                    OutlinedTextField(value = tmpAmount, onValueChange = { tmpAmount = it.take(128) },
+                        isError = tmpAmount.isNotEmpty() && templateAmount == null,
+                        label = { Text("金额") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = tmpDesc, onValueChange = { tmpDesc = it }, label = { Text("描述") },
                         modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    templateError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Text("选择分类", style = MaterialTheme.typography.labelMedium)
                     LazyColumn(modifier = Modifier.heightIn(max = 150.dp)) {
                         items(filteredCats) { cat ->
@@ -305,11 +400,29 @@ fun TemplateManagementDialog(
         confirmButton = {
             if (showAdd) {
                 Button(onClick = {
-                    val amt = tmpAmount.toDoubleOrNull() ?: return@Button
-                    val catId = tmpCatId ?: return@Button
-                    settingsVM?.addTemplate(QuickTemplate(categoryId = catId, amountCents = Math.round(amt * 100), type = tmpType, description = tmpDesc))
-                    showAdd = false; tmpAmount = ""; tmpDesc = ""; tmpCatId = null
-                }, enabled = tmpAmount.toDoubleOrNull() != null && tmpCatId != null) { Text("添加") }
+                    val cents = templateAmount ?: return@Button
+                    val category = templateCategory ?: return@Button
+                    val viewModel = settingsVM ?: return@Button
+                    templateSaving = true
+                    templateError = null
+                    templateScope.launch {
+                        try {
+                            viewModel.addTemplate(QuickTemplate(categoryId = category.id, amountCents = cents, type = tmpType, description = tmpDesc))
+                            showAdd = false
+                            tmpAmount = ""
+                            tmpDesc = ""
+                            tmpCatId = null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            templateError = (e as? IllegalArgumentException)?.message ?: "保存模板失败，请重试"
+                        } finally {
+                            templateSaving = false
+                        }
+                    }
+                }, enabled = !templateSaving && templateAmount != null && templateCategory != null && settingsVM != null) {
+                    Text(if (templateSaving) "保存中…" else "添加")
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }

@@ -6,6 +6,9 @@ import com.example.jianji.data.*
 
 @Dao
 interface RecurringTransactionDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM recurring_transactions WHERE isActive = 1)")
+    fun observeHasActive(): Flow<Boolean>
+
     @Query("SELECT * FROM recurring_transactions WHERE isActive = 1 ORDER BY nextRunDate ASC")
     suspend fun getActive(): List<RecurringTransaction>
 

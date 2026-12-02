@@ -15,10 +15,10 @@ interface BudgetDao {
     @Query("SELECT * FROM budgets WHERE categoryId = :categoryId AND year = :year AND month = :month ORDER BY id DESC LIMIT 1")
     suspend fun getCategoryBudget(categoryId: Long, year: Int, month: Int): Budget?
 
-    @Query("SELECT * FROM budgets WHERE categoryId IS NULL AND year = :year AND month = :month ORDER BY id DESC LIMIT 1")
+    @Query("SELECT * FROM budgets WHERE categoryId IS NULL AND year = :year AND month = :month AND period = 'MONTHLY' ORDER BY id DESC LIMIT 1")
     suspend fun getTotalBudget(year: Int, month: Int): Budget?
 
-    @Query("SELECT * FROM budgets WHERE categoryId IS NULL AND year = :year AND month = :month ORDER BY id DESC LIMIT 1")
+    @Query("SELECT * FROM budgets WHERE categoryId IS NULL AND year = :year AND month = :month AND period = 'MONTHLY' ORDER BY id DESC LIMIT 1")
     fun observeTotalBudget(year: Int, month: Int): Flow<Budget?>
 
     @Query("SELECT * FROM budgets")
@@ -35,6 +35,9 @@ interface BudgetDao {
 
     @Delete
     suspend fun delete(budget: Budget)
+
+    @Query("DELETE FROM budgets WHERE categoryId IS :categoryId AND year = :year AND month = :month AND period = :period")
+    suspend fun deleteScope(categoryId: Long?, year: Int, month: Int, period: BudgetPeriod)
 
     @Query("DELETE FROM budgets")
     suspend fun deleteAll()

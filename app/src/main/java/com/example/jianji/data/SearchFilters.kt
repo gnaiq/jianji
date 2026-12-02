@@ -106,10 +106,11 @@ internal fun SearchFilters.toHistoryQuery(totals: Boolean = false): SimpleSQLite
     }
     if (selectedTags.isNotEmpty()) {
         predicates.add(
-            "EXISTS (SELECT 1 FROM transaction_tags ref WHERE ref.transactionId = t.id " +
-                "AND ref.tagId IN (${selectedTags.joinToString { "?" }}))"
+            "(SELECT COUNT(DISTINCT ref.tagId) FROM transaction_tags ref WHERE ref.transactionId = t.id " +
+                "AND ref.tagId IN (${selectedTags.joinToString { "?" }})) = ?"
         )
         args.addAll(selectedTags)
+        args.add(selectedTags.size)
     }
     val categoryJoin = if (text.isNotBlank()) " LEFT JOIN categories c ON c.id = t.categoryId" else ""
     val projection = if (totals) {

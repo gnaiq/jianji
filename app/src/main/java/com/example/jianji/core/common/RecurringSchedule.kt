@@ -42,7 +42,7 @@ fun computeRecurringNextRun(
             // 月末天数保护：29~31 号在非满月月份钳制为该月最后一天，不再硬截断到 28
             val dom = min(dayOfMonth.coerceIn(1, 31), ym.lengthOfMonth())
             val candidate = ym.atDay(dom).atStartOfDay()
-            if (candidate.isBefore(now)) monthlyOccurrence(ym.plusMonths(iv.toLong()), dayOfMonth) else candidate
+            if (candidate.toLocalDate().isBefore(now.toLocalDate())) monthlyOccurrence(ym.plusMonths(iv.toLong()), dayOfMonth) else candidate
         }
 
         RecurringFrequency.YEARLY -> {
@@ -51,7 +51,7 @@ fun computeRecurringNextRun(
             // 月末天数保护：避免「2 月 31 日」等非法日期导致 LocalDate.of 抛异常
             val dom = min(dayOfMonth.coerceIn(1, 31), YearMonth.of(y, m).lengthOfMonth())
             val candidate = LocalDate.of(y, m, dom).atStartOfDay()
-            if (candidate.isBefore(now)) monthlyOccurrence(YearMonth.of(y, m).plusYears(iv.toLong()), dayOfMonth) else candidate
+            if (candidate.toLocalDate().isBefore(now.toLocalDate())) monthlyOccurrence(YearMonth.of(y, m).plusYears(iv.toLong()), dayOfMonth) else candidate
         }
     }
 }
