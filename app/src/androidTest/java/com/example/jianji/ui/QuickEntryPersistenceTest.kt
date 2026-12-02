@@ -1,12 +1,14 @@
 package com.example.jianji.ui
 
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -59,7 +61,9 @@ class QuickEntryPersistenceTest {
             compose.onNodeWithTag("entry-category-search").performTextInput(suffix)
             compose.onNodeWithTag("entry-picker-category-$categoryId").performClick()
             compose.onNodeWithTag("entry-account").performScrollTo().performClick()
-            compose.onNodeWithTag("entry-account-option-${selectedAccount.id}").performClick()
+            val accountOption = "entry-account-option-${selectedAccount.id}"
+            compose.onNodeWithTag("entry-account-options").performScrollToNode(hasTestTag(accountOption))
+            compose.onNodeWithTag(accountOption).performClick()
             compose.onNodeWithTag("entry-tag-$tagId").performScrollTo().performClick()
             compose.onNodeWithTag("entry-note").performScrollTo().performTextInput(note)
             compose.onNodeWithTag("entry-save").performTouchInput { doubleClick() }

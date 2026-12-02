@@ -222,7 +222,7 @@ class QuickEntryTest {
         compose.onNodeWithTag("transaction-amount").assertTextContains("6500.00")
         compose.onNodeWithTag("entry-note").performScrollTo().assertTextContains("工资到账")
 
-        compose.onNodeWithText("转账", substring = false).performClick()
+        compose.onNodeWithText("转账", substring = false).performScrollTo().performClick()
         compose.onNodeWithTag("entry-category-grid").assertDoesNotExist()
         compose.onNodeWithTag("entry-target-account").performScrollTo().performClick()
         compose.onNodeWithTag("entry-target-account-option-1").performClick()

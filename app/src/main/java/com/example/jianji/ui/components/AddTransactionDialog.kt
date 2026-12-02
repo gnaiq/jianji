@@ -660,8 +660,12 @@ private fun EntryAccountPicker(
 ) {
     var show by remember { mutableStateOf(false) }
     val currentAccount = accounts.firstOrNull { it.id == selectedId }
+    val keyboardController = LocalSoftwareKeyboardController.current
     Surface(
-        onClick = { show = true },
+        onClick = {
+            keyboardController?.hide()
+            show = true
+        },
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag),
         color = MaterialTheme.colorScheme.surface
@@ -690,7 +694,7 @@ private fun EntryAccountPicker(
             onDismissRequest = { show = false },
             title = { Text(title) },
             text = {
-                LazyColumn {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("$tag-options")) {
                     items(accounts, key = { it.id }) { account ->
                         Surface(
                             onClick = { onSelect(account.id); show = false },
