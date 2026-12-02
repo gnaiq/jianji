@@ -2,7 +2,6 @@ package com.example.jianji.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,15 +51,15 @@ internal fun resolveEntryCategoryIcon(category: Category): EntryCategoryIcon {
 }
 
 @Composable
-internal fun EntryCategoryBadge(category: Category) {
+internal fun EntryCategoryBadge(category: Category, compact: Boolean = false) {
     val icon = resolveEntryCategoryIcon(category)
     if (icon.customIcon == null) {
-        EntryBadge(icon.glyph, icon.tone)
+        EntryBadge(icon.glyph, icon.tone, compact = compact)
     } else {
-        Surface(Modifier.size(32.dp).clearAndSetSemantics {}, shape = RoundedCornerShape(10.dp),
+        Surface(Modifier.size(entryBadgeSize(compact)).clearAndSetSemantics {}, shape = entryBadgeShape(compact),
             color = icon.tone.palette().background) {
             Box(contentAlignment = Alignment.Center) {
-                Text(icon.customIcon, fontSize = 18.sp, maxLines = 1)
+                Text(icon.customIcon, fontSize = if (compact) 13.sp else 18.sp, maxLines = 1)
             }
         }
     }

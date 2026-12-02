@@ -40,11 +40,11 @@ class QuickEntryPersistenceTest {
         val suffix = UUID.randomUUID().toString().take(8)
         val note = "记账验收 $suffix"
         val category = Category(name = "分类 $suffix", type = CategoryType.EXPENSE)
-        val tag = Tag(name = "测试$suffix", sortOrder = Int.MIN_VALUE)
-        val (categoryId, tagId, selectedAccount) = runBlocking {
+        val tags = (0..2).map { Tag(name = "测试$it-$suffix", sortOrder = Int.MIN_VALUE + it) }
+        val (categoryId, tagIds, selectedAccount) = runBlocking {
             app.databaseReady.await()
             val account = database.accountDao().getAll().last()
-            Triple(database.categoryDao().insert(category), database.tagDao().insert(tag), account)
+            Triple(database.categoryDao().insert(category), tags.map { database.tagDao().insert(it) }, account)
         }
         val date = LocalDate.now().minusDays(2)
         try {
@@ -64,7 +64,12 @@ class QuickEntryPersistenceTest {
             val accountOption = "entry-account-option-${selectedAccount.id}"
             compose.onNodeWithTag("entry-account-options").performScrollToNode(hasTestTag(accountOption))
             compose.onNodeWithTag(accountOption).performClick()
-            compose.onNodeWithTag("entry-tag-$tagId").performScrollTo().performClick()
+            val quickTagId = tagIds.first()
+            val overflowTagId = tagIds.last()
+            compose.onNodeWithTag("entry-tag-$quickTagId").performScrollTo().performClick()
+            compose.onNodeWithTag("entry-more-tags").performScrollTo().performClick()
+            compose.onNodeWithTag("entry-picker-tag-$overflowTagId").performClick()
+            compose.onNodeWithTag("entry-finish-tags").performClick()
             compose.onNodeWithTag("entry-note").performScrollTo().performTextInput(note)
             compose.onNodeWithTag("entry-save").performTouchInput { doubleClick() }
 
@@ -78,11 +83,12 @@ class QuickEntryPersistenceTest {
             assertEquals(TransactionType.EXPENSE, saved.type)
             assertEquals(selectedAccount.id, saved.accountId)
             assertEquals(date.atTime(14, 35), saved.date.withSecond(0))
-            assertEquals(listOf(tagId), runBlocking { database.tagDao().getTagIdsForTransaction(saved.id) })
+            assertEquals(setOf(quickTagId, overflowTagId),
+                runBlocking { database.tagDao().getTagIdsForTransaction(saved.id).toSet() })
         } finally {
             runBlocking {
                 dao.getAllSnapshot().filter { it.description == note }.forEach { dao.delete(it) }
-                database.tagDao().delete(tag.copy(id = tagId))
+                tags.zip(tagIds).forEach { (tag, id) -> database.tagDao().delete(tag.copy(id = id)) }
                 database.categoryDao().delete(category.copy(id = categoryId))
             }
         }

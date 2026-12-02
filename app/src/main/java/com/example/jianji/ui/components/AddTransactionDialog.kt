@@ -370,37 +370,15 @@ fun AddTransactionDialog(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        EntryDetailLabel("标签", EntryGlyph.Tag, EntryTone.Violet)
-                        val tagPalette = EntryTone.Violet.palette()
-                        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            items(tags, key = { it.id }) { tag ->
-                                val tagged = selectedTagIds?.contains(tag.id) == true
-                                FilterChip(
-                                    selected = tagged,
-                                    enabled = selectedTagIds != null && !isSaving,
-                                    onClick = { selectedTagIds = selectedTagIds?.let { if (tagged) it - tag.id else it + tag.id } },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("entry-tag-${tag.id}"),
-                                    label = { Text("${tag.icon} ${tag.name}") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        selectedContainerColor = tagPalette.background,
-                                        selectedLabelColor = tagPalette.foreground
-                                    )
-                                )
-                            }
-                        }
-                        LedgerButton(
-                            onClick = { keyboardController?.hide(); onRequestAddTag() },
-                            style = LedgerButtonStyle.Text,
-                            enabled = !isSaving,
-                            contentPadding = PaddingValues(horizontal = 2.dp)
-                        ) { Text("新建标签", style = MaterialTheme.typography.labelSmall) }
-                    }
+                    EntryQuickTags(
+                        tags = tags,
+                        selectedTagIds = selectedTagIds,
+                        enabled = !isSaving,
+                        onToggleTag = { id ->
+                            selectedTagIds = selectedTagIds?.let { if (id in it) it - id else it + id }
+                        },
+                        onAddTag = onRequestAddTag
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
                         Modifier.fillMaxWidth().padding(top = 5.dp),
