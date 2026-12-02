@@ -138,6 +138,25 @@ class LedgerUpgradeTest {
         }
     }
 
+    @Test
+    fun permanentDeletionOnlyRemovesConfirmedRowsStillInTheRecycleBin() = runBlocking {
+        val name = "ledger-confirmed-purge"
+        context.deleteDatabase(name)
+        helper.createDatabase(name, 10).use { db -> insertLedger(db) }
+        try {
+            withLedger(name) { ledger ->
+                val dao = ledger.transactionDao()
+                val deleted = dao.getDeletedTransactions().first().single()
+                val active = dao.getTransactionsByDateRange(FROM, TO).first().single()
+                val preservedId = dao.insert(deleted.copy(id = 0))
+                assertEquals(1, dao.purgeConfirmedDeleted(listOf(deleted.id, active.id, deleted.id)))
+                assertEquals(setOf(active.id, preservedId), dao.getAllIncludingDeletedSnapshot().map { it.id }.toSet())
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
     private suspend fun withLedger(name: String, block: suspend (JianjiDatabase) -> Unit) {
         val database = Room.databaseBuilder(context, JianjiDatabase::class.java, name)
             .addMigrations(*JianjiDatabase.migrations)

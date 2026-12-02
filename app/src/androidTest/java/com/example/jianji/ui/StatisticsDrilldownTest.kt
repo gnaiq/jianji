@@ -48,6 +48,7 @@ class StatisticsDrilldownTest {
             compose.onNodeWithText("统计").performClick()
             val selectedPoint = "${today.format(DateTimeFormatter.ofPattern("M月d日"))} · 支出 ${formatCurrencyCents(3050)}"
             awaitText(selectedPoint)
+            compose.onNodeWithText("最高 ${formatCurrencyCents(3050)}").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("查看流水").performScrollTo().performClick()
             val totals = "2 笔 · 支出 ${formatCurrencyCents(3050)} · 收入 ${formatCurrencyCents(0)}"
             awaitText(totals)

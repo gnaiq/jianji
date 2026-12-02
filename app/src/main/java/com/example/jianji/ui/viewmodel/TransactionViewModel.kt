@@ -116,20 +116,11 @@ class TransactionViewModel(
         }
     }
 
-    fun deleteTransaction(transaction: Transaction) {
-        viewModelScope.launch { transactionRepository.deleteTransaction(transaction) }
-    }
-
-    // -- 回收站 --
     suspend fun softDelete(transaction: Transaction) = transactionRepository.softDelete(transaction)
 
-    fun restoreTransaction(id: Long) {
-        viewModelScope.launch { transactionRepository.restoreTransaction(id) }
-    }
+    suspend fun restoreTransaction(id: Long) = transactionRepository.restoreTransaction(id)
 
-    fun purgeDeleted() {
-        viewModelScope.launch { transactionRepository.purgeDeleted() }
-    }
+    suspend fun purgeConfirmedDeleted(ids: List<Long>) = transactionRepository.purgeConfirmedDeleted(ids)
 
     fun getTransactionsByTagIds(ids: Set<Long>): Flow<List<Transaction>> =
         transactionRepository.getTransactionsByTagIds(ids.toList())

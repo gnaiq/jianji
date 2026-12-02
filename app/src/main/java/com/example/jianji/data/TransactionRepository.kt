@@ -63,7 +63,7 @@ class TransactionRepository(private val transactionDao: TransactionDao) {
 
     suspend fun restoreTransaction(id: Long) = transactionDao.restoreTransaction(id)
 
-    suspend fun purgeDeleted() = transactionDao.purgeDeleted()
+    suspend fun purgeConfirmedDeleted(ids: List<Long>) = transactionDao.purgeConfirmedDeleted(ids)
 
     fun getTransactionsByTagIds(tagIds: List<Long>): Flow<List<Transaction>> =
         transactionDao.getTransactionsByTagIds(tagIds)

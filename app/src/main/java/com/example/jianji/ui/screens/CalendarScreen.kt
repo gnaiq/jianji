@@ -1,43 +1,46 @@
 package com.example.jianji.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.jianji.data.Category
-import com.example.jianji.data.Account
-import com.example.jianji.data.Tag
-import com.example.jianji.ui.components.TransactionItemCard
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.jianji.data.*
 import com.example.jianji.ui.components.BentoCard
+import com.example.jianji.ui.components.LedgerButton
+import com.example.jianji.ui.components.LedgerButtonStyle
+import com.example.jianji.ui.components.TransactionItemCard
 import com.example.jianji.ui.components.formatCurrencyCents
-import com.example.jianji.data.Transaction
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.example.jianji.data.TransactionType
+import com.example.jianji.ui.components.ledgerRefresh
+import com.example.jianji.ui.viewmodel.TransactionViewModel
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
-import com.example.jianji.ui.viewmodel.TransactionViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal fun List<Transaction>.calendarExpenseTotals(): Map<LocalDate, Long> =
+    filter { it.type == TransactionType.EXPENSE && it.deletedAt == null }
+        .groupingBy { it.date.toLocalDate() }.fold(0L) { sum, row -> sum + row.amountCents }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CalendarScreen(
     transactionVM: TransactionViewModel,
@@ -46,124 +49,126 @@ fun CalendarScreen(
     transactionTagMap: Map<Long, List<Tag>> = emptyMap(),
     onAddForDate: ((LocalDate) -> Unit)? = null,
     onTransactionClick: ((Transaction) -> Unit)? = null,
+    onDeleteTransaction: ((Transaction) -> Unit)? = null,
     onBack: () -> Unit = {}
 ) {
-    var month by remember { mutableStateOf(YearMonth.now()) }
+    val today by transactionVM.today.collectAsStateWithLifecycle()
+    val currentMonth = YearMonth.from(today)
+    var month by rememberSaveable { mutableStateOf(currentMonth) }
+    var selectedDay by rememberSaveable { mutableStateOf(today) }
     val accountMap = remember(accounts) { accounts.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
-    val transactions = transactionVM.collectTransactionsInRange(
+    val transactions = transactionVM.collectTransactionsInRangeOrNull(
         month.atDay(1).atStartOfDay(), month.plusMonths(1).atDay(1).atStartOfDay()
     )
-    val txByDay = remember(transactions) { transactions.groupBy { it.date.toLocalDate() } }
-    var selectedDay by remember { mutableStateOf<LocalDate?>(null) }
-    val sheetState = rememberModalBottomSheetState()
+    val rows = transactions.orEmpty()
+    val totals = remember(transactions) { rows.calendarExpenseTotals() }
+    val dayRows = remember(transactions, selectedDay) {
+        rows.filter { it.date.toLocalDate() == selectedDay }.sortedByDescending { it.date }
+    }
+    val compact = LocalConfiguration.current.screenWidthDp < 540
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") }
-            Text(
-                month.format(DateTimeFormatter.ofPattern("yyyy 年 M 月")),
-                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
-            )
-            Row {
-                IconButton(onClick = { month = month.minusMonths(1) }) { Icon(Icons.Default.ChevronLeft, "上月") }
-                IconButton(onClick = { month = month.plusMonths(1) }) { Icon(Icons.Default.ChevronRight, "下月") }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth()) {
-            listOf("一", "二", "三", "四", "五", "六", "日").forEach {
-                Text(it, modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        val firstDay = month.atDay(1)
-        val leading = firstDay.dayOfWeek.value - 1
-        val daysInMonth = month.lengthOfMonth()
-        val totalCells = ((leading + daysInMonth + 6) / 7) * 7
-
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(7),
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            items(totalCells) { index ->
-                val day = index - leading + 1
-                if (day in 1..daysInMonth) {
-                    val date = month.atDay(day)
-                    val dayTx = txByDay[date] ?: emptyList()
-                    val isToday = date == LocalDate.now()
-                    Column(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (isToday) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface
-                            )
-                            .semantics { contentDescription = if (dayTx.isEmpty()) "$date，无流水" else "$date，${dayTx.size} 笔流水" }
-                            .clickable { selectedDay = date }
-                            .padding(4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelMedium)
-                        if (dayTx.isNotEmpty()) Box(
-                            Modifier.padding(top = 3.dp).size(5.dp)
-                                .background(MaterialTheme.colorScheme.primary, CircleShape)
-                        )
-                    }
-                } else {
-                    Box(Modifier.height(48.dp))
-                }
-            }
-        }
+    fun move(months: Long) {
+        val next = month.plusMonths(months)
+        month = next
+        selectedDay = if (next == currentMonth) today else next.atDay(1)
     }
 
-    if (selectedDay != null) {
-        val day = selectedDay!!
-        val dayTx = txByDay[day] ?: emptyList()
-        ModalBottomSheet(onDismissRequest = { selectedDay = null }, sheetState = sheetState) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Text(day.format(DateTimeFormatter.ofPattern("M 月 d 日")),
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                BentoCard {
-                    Text("当天支出 ${formatCurrencyCents(dayTx.sumCentsByType(TransactionType.EXPENSE))}",
-                        style = MaterialTheme.typography.titleMedium)
-                    if (onAddForDate != null && day <= LocalDate.now()) {
-                        Button(onClick = { onAddForDate(day) }) { Text("记在这一天") }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                Column {
+                    Text("月历", style = MaterialTheme.typography.headlineMedium)
+                    Text(month.format(DateTimeFormatter.ofPattern("yyyy 年 M 月")), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Row {
+                IconButton(onClick = { move(-1) }) { Icon(Icons.Default.ChevronLeft, "上月") }
+                IconButton(onClick = { move(1) }) { Icon(Icons.Default.ChevronRight, "下月") }
+            }
+        }
+        BentoCard(contentPadding = 7.dp) {
+            Text("每日支出（元）", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 3.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf("一", "二", "三", "四", "五", "六", "日").forEach { day ->
+                    Text(day, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                }
+            }
+            val leading = month.atDay(1).dayOfWeek.value - 1
+            val cellCount = ((leading + month.lengthOfMonth() + 6) / 7) * 7
+            for (week in 0 until cellCount / 7) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    for (column in 0..6) {
+                        val index = week * 7 + column - leading + 1
+                        if (index !in 1..month.lengthOfMonth()) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            val date = month.atDay(index)
+                            val cents = totals[date] ?: 0L
+                            val showExpense = transactions != null && date <= today
+                            val display = when {
+                                !showExpense -> ""
+                                compact -> compactYuan(cents, compactThousands = true, maxFraction = 2)
+                                else -> formatCurrencyCents(cents).removePrefix("¥")
+                            }
+                            val description = if (showExpense) "$date，支出 ${formatCurrencyCents(cents)}" else date.toString()
+                            Column(
+                                Modifier.weight(1f).heightIn(min = 52.dp).clip(MaterialTheme.shapes.small)
+                                    .background(if (date == selectedDay) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainer)
+                                    .selectable(date == selectedDay, role = Role.Button, onClick = { selectedDay = date })
+                                    .semantics { contentDescription = description }
+                                    .padding(horizontal = 1.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(index.toString(), fontWeight = if (date == today) FontWeight.Bold else FontWeight.Normal)
+                                if (showExpense) Text(
+                                    display,
+                                    fontSize = if (compact) 9.sp else 12.sp,
+                                    fontWeight = if (cents > 0L) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (cents > 0L) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                if (dayTx.isEmpty()) {
-                    Text("当日无交易", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                } else {
-                    dayTx.forEach { tx ->
-                        TransactionItemCard(
-                            transaction = tx,
-                            category = categoryMap[tx.categoryId],
-                            accountName = accountMap[tx.accountId]?.name,
-                            toAccountName = accountMap[tx.toAccountId]?.name,
-                            tags = transactionTagMap[tx.id].orEmpty(),
-                            onClick = onTransactionClick?.let { edit -> { edit(tx) } }
-                        )
-                        HorizontalDivider()
-                    }
+            }
+        }
+        BentoCard(Modifier.fillMaxWidth().ledgerRefresh(selectedDay)) {
+            val expense = totals[selectedDay] ?: 0L
+            Text(
+                "${selectedDay.format(DateTimeFormatter.ofPattern("M 月 d 日"))} · 当天支出 " +
+                    if (transactions == null) "读取中…" else formatCurrencyCents(expense),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold
+            )
+            if (onAddForDate != null && selectedDay <= today) {
+                LedgerButton(onClick = { onAddForDate(selectedDay) }, style = LedgerButtonStyle.Tonal) {
+                    Text("记在这一天")
                 }
-                Spacer(Modifier.height(16.dp))
+            }
+            when {
+                transactions == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                dayRows.isEmpty() -> Text("当日无交易", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> dayRows.forEach { tx ->
+                    TransactionItemCard(
+                        transaction = tx,
+                        category = categoryMap[tx.categoryId],
+                        accountName = accountMap[tx.accountId]?.name,
+                        toAccountName = accountMap[tx.toAccountId]?.name,
+                        tags = transactionTagMap[tx.id].orEmpty(),
+                        onClick = onTransactionClick?.let { edit -> { edit(tx) } },
+                        onRequestDelete = onDeleteTransaction?.let { delete -> { delete(tx) } }
+                    )
+                }
             }
         }
     }

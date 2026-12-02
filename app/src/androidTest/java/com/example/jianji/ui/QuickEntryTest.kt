@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.jianji.data.Account
 import com.example.jianji.data.Category
@@ -99,9 +100,30 @@ class QuickEntryTest {
         compose.onNodeWithText("转账").performClick()
         compose.onNodeWithTag("transaction-amount").assertTextContains("18.50")
         compose.onNodeWithText("支出").performClick()
-        compose.onNodeWithText(date.toString()).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("entry-date-time").assertTextContains(date.toString(), substring = true).assertIsDisplayed()
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle { assertEquals(listOf(1850L to date), saved) }
+    }
+
+    @Test
+    fun editsTimeDirectlyAndSavesTheExactValue() {
+        val date = LocalDate.now().minusDays(2)
+        var savedAt: LocalDateTime? = null
+        compose.setContent {
+            MaterialTheme {
+                AddTransactionDialog(categories = categories, accounts = accounts, initialDate = date,
+                    onDismiss = {}, onConfirm = { _, _, _, _, time, _, _, _ -> savedAt = time })
+            }
+        }
+
+        compose.onNodeWithTag("transaction-amount").performTextInput("18.50")
+        val dateButton = compose.onNodeWithTag("entry-date-time")
+        dateButton.performClick()
+        compose.onNodeWithTag("entry-time-input").performTextReplacement("14:35")
+        compose.onNodeWithText("应用日期和时间").performClick()
+        dateButton.assertTextContains("$date 14:35", substring = true)
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle { assertEquals(date.atTime(14, 35), savedAt) }
     }
 
     @Test
@@ -117,6 +139,6 @@ class QuickEntryTest {
             }
         }
         compose.onNodeWithTag("transaction-amount").assertIsNotFocused().assertTextContains("18.50")
-        compose.onNodeWithText("今天").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("entry-date-time").assertTextContains("今天", substring = true).assertIsDisplayed()
     }
 }
