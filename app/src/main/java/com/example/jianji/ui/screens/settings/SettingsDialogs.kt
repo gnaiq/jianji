@@ -4,7 +4,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.CancellationException
 import com.example.jianji.core.common.MoneyExpression
-import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -27,10 +25,8 @@ import com.example.jianji.ui.viewmodel.AccountViewModel
 import com.example.jianji.ui.viewmodel.BudgetViewModel
 import com.example.jianji.ui.viewmodel.SettingsViewModel
 import com.example.jianji.core.common.AppPrefs
-import com.example.jianji.core.common.PosterGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
@@ -316,82 +312,6 @@ fun TemplateManagementDialog(
                 }, enabled = tmpAmount.toDoubleOrNull() != null && tmpCatId != null) { Text("添加") }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
-    )
-}
-
-// ======== Annual Poster ========
-@Composable
-fun AnnualPosterDialog(
-    posterGenerator: PosterGenerator,
-    transactions: List<Transaction>,
-    categories: List<Category>,
-    onDismiss: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val candidateYears = remember(transactions) {
-        val set = transactions.map { it.date.year }.toMutableSet()
-        set.add(LocalDate.now().year)
-        set.sortedDescending()
-    }
-    var selectedYear by remember(candidateYears) { mutableStateOf(candidateYears.first()) }
-    var isGenerating by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("年度账单海报") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("选择年份生成年度账单分享海报", style = MaterialTheme.typography.bodyMedium)
-                Text("年份", style = MaterialTheme.typography.labelMedium)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    candidateYears.forEach { y ->
-                        FilterChip(
-                            selected = selectedYear == y,
-                            onClick = { selectedYear = y },
-                            label = { Text(y.toString()) }
-                        )
-                    }
-                }
-                Button(
-                    onClick = {
-                        isGenerating = true
-                        scope.launch {
-                            try {
-                                val uri = posterGenerator.generatePoster(transactions, categories, selectedYear)
-                                try {
-                                    posterGenerator.sharePoster(uri)
-                                    onDismiss()
-                                } catch (e: ActivityNotFoundException) {
-                                    Toast.makeText(context, "海报已生成，但未找到可分享的应用", Toast.LENGTH_LONG).show()
-                                    onDismiss()
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "分享失败: ${e.message}", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
-                                }
-                            } catch (e: Throwable) {
-                                Toast.makeText(context, "生成失败: ${e.message}", Toast.LENGTH_SHORT).show()
-                            } finally {
-                                isGenerating = false
-                            }
-                        }
-                    },
-                    enabled = !isGenerating,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isGenerating) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (isGenerating) "生成中..." else "生成并分享")
-                }
-            }
-        },
-        confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
     )
 }
