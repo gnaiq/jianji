@@ -15,7 +15,12 @@ import sys
 from xml.etree import ElementTree
 
 for node in ElementTree.parse(sys.argv[1]).iter("node"):
-    if node.get("package") == "com.example.jianji" and sys.argv[2] in (node.get("text"), node.get("content-desc")):
+    labels = [
+        part.strip()
+        for value in (node.get("text"), node.get("content-desc"))
+        for part in (value or "").splitlines()
+    ]
+    if node.get("package") == "com.example.jianji" and sys.argv[2] in labels:
         left, top, right, bottom = map(int, re.findall(r"\d+", node.attrib["bounds"]))
         if right > left and bottom > top:
             print((left + right) // 2, (top + bottom) // 2)
@@ -50,6 +55,18 @@ wait_for_label() {
     sleep 1
   done
   adb logcat -d -s AndroidRuntime:E
+  if [[ -s "$work_dir/window.xml" ]]; then
+    python3 - "$work_dir/window.xml" <<'PY_LABELS'
+from sys import argv
+from xml.etree import ElementTree
+
+for node in ElementTree.parse(argv[1]).iter("node"):
+    if node.get("package") == "com.example.jianji":
+        for key in ("text", "content-desc"):
+            if node.get(key):
+                print(f"{node.get('bounds')} {node.get(key)}")
+PY_LABELS
+  fi
   echo "::error::未加载 $label"
   return 1
 }
@@ -68,9 +85,15 @@ release_apk=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.ap
 test -n "$release_apk"
 adb install -r "$release_apk"
 adb shell am start -W -n "$activity"
+wait_for_label "设置"
 tap_label "记一笔"
-wait_for_label "常用分类"
+wait_for_label "取消"
+input_state=$(adb shell dumpsys input_method)
+if grep -Eq 'mInputShown=true|mIsInputViewShown=true|mIsInputViewShown = true' <<< "$input_state"; then
+  adb shell input keyevent KEYCODE_BACK
+fi
 wait_for_label "保存记账"
+wait_for_label "常用分类"
 tap_label "取消"
 echo "Signed APK opened the quick-entry form."
 tap_label "设置"

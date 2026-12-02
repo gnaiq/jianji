@@ -2,6 +2,7 @@ package com.example.jianji.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -234,7 +236,8 @@ class QuickEntryTest {
         compose.onNodeWithTag("entry-date-time").performClick()
         compose.onNodeWithTag("entry-time-input").performTextReplacement("13:05")
         compose.onNodeWithText("应用日期和时间").performClick()
-        compose.onNodeWithTag("entry-save").performClick()
+        compose.onNodeWithTag("entry-date-time").assertTextContains("2025-08-18 13:05", substring = true)
+        compose.onNodeWithTag("entry-save").performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithTag("entry-save").assertIsNotEnabled()
 
         compose.runOnIdle {
