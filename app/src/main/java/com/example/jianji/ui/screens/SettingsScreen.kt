@@ -247,7 +247,7 @@ fun SettingsScreen(
             SettingsCard(
                 icon = Icons.Default.Style,
                 title = "年度账单海报",
-                subtitle = "生成分享用年度账单图片",
+                subtitle = "预览、保存或分享年度收支",
                 onClick = { showPosterDialog = true }
             )
         }
@@ -366,20 +366,9 @@ fun SettingsScreen(
     }
 
     if (showPosterDialog) {
-        val transactions by produceState<List<Transaction>?>(null, transactionVM) {
-            value = transactionVM?.getAllTransactionsSnapshot().orEmpty()
-        }
-        val snapshot = transactions
-        if (snapshot == null) {
-            AlertDialog(
-                onDismissRequest = { showPosterDialog = false },
-                title = { Text("读取年度账单…") },
-                text = { CircularProgressIndicator() },
-                confirmButton = { TextButton(onClick = { showPosterDialog = false }) { Text("关闭") } }
-            )
-        } else AnnualPosterDialog(
+        AnnualPosterDialog(
             posterGenerator = posterGenerator,
-            transactions = snapshot,
+            loadTransactions = { transactionVM?.getAllTransactionsSnapshot().orEmpty() },
             categories = categories,
             onDismiss = { showPosterDialog = false }
         )
