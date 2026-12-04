@@ -86,6 +86,16 @@ class TransactionViewModel(
     suspend fun getTopCategoryIdsByType(type: TransactionType): List<Long> =
         transactionRepository.getTopCategoryIdsByType(type)
 
+    private val entryPreferences = application.getSharedPreferences("entry_categories", android.content.Context.MODE_PRIVATE)
+
+    suspend fun getRecentCategoryIds(): Map<TransactionType, Long> = buildMap {
+        for (type in listOf(TransactionType.EXPENSE, TransactionType.INCOME)) {
+            val id = if (entryPreferences.contains(type.name)) entryPreferences.getLong(type.name, 0L)
+                else database.transactionDao().getLastInsertedCategoryId(type)
+            if (id != null && id > 0L) put(type, id)
+        }
+    }
+
     // -- Transaction CRUD --
     suspend fun saveTransaction(transaction: Transaction, tagIds: List<Long> = emptyList()) {
         database.withTransaction {
@@ -117,6 +127,10 @@ class TransactionViewModel(
                 tx.id
             }
             if (tx.id != 0L || tagIds.isNotEmpty()) tagRepo.setTransactionTags(id, tagIds.distinct())
+        }
+        // Record only successful new entries, after the database transaction commits.
+        if (transaction.id == 0L && transaction.type != TransactionType.TRANSFER) {
+            entryPreferences.edit().putLong(transaction.type.name, transaction.categoryId).apply()
         }
     }
 
