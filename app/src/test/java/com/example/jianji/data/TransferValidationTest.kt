@@ -15,6 +15,7 @@ import java.time.LocalDateTime
  */
 class TransferValidationTest {
     private class FakeDao : TransactionDao {
+        override suspend fun getLastInsertedCategoryId(type: TransactionType): Long? = null
         var lastInserted: Transaction? = null
         override suspend fun insert(transaction: Transaction): Long {
             lastInserted = transaction

@@ -127,6 +127,8 @@ fun JianjiApp(
 
     // 对话框 / 表单状态
     var showAddDialog by remember { mutableStateOf(false) }
+    var recentCategoryIds by remember { mutableStateOf<Map<TransactionType, Long>>(emptyMap()) }
+    var entryLoading by remember { mutableStateOf(false) }
     var topCategoryIds by remember { mutableStateOf<Map<TransactionType, List<Long>>>(emptyMap()) }
     var editingTransaction by remember { mutableStateOf<AppTransaction?>(null) }
     var showAddCategoryQuick by remember { mutableStateOf(false) }
@@ -136,24 +138,27 @@ fun JianjiApp(
     var entryTemplate by remember { mutableStateOf<QuickTemplate?>(null) }
     var appliedTemplateId by remember { mutableStateOf<Long?>(null) }
     fun openNewTransaction(date: LocalDate? = null, template: QuickTemplate? = null) {
-        editingTransaction = null
-        entryDate = date
-        entryTemplate = template
-        appliedTemplateId = template?.id
-        showAddDialog = true
-    }
-
-    LaunchedEffect(showAddDialog) {
-        if (showAddDialog || topCategoryIds.isEmpty()) {
+        if (entryLoading) return
+        entryLoading = true
+        scope.launch {
             try {
+                recentCategoryIds = transactionVM.getRecentCategoryIds()
                 topCategoryIds = mapOf(
                     TransactionType.EXPENSE to transactionVM.getTopCategoryIdsByType(TransactionType.EXPENSE),
                     TransactionType.INCOME to transactionVM.getTopCategoryIdsByType(TransactionType.INCOME)
                 )
+                editingTransaction = null
+                entryDate = date
+                entryTemplate = template
+                appliedTemplateId = template?.id
+                showAddDialog = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Timber.w(e, "读取常用分类失败")
+                Timber.w(e, "读取默认分类失败")
+                snackbarHostState.showSnackbar("读取分类失败，请重试")
+            } finally {
+                entryLoading = false
             }
         }
     }
@@ -453,6 +458,7 @@ fun JianjiApp(
                         }
                     },
                     topCategoryIds = topCategoryIds,
+                    recentCategoryIds = recentCategoryIds,
                     onRequestAddCategory = { type ->
                         addCategoryQuickType = type
                         showAddCategoryQuick = true

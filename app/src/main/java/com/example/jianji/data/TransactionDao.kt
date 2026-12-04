@@ -32,6 +32,10 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC")
     fun getAllTransactions(): Flow<List<Transaction>>
 
+    // Accounting dates may be backdated; insertion order identifies the last new entry.
+    @Query("SELECT categoryId FROM transactions WHERE type = :type AND deleted_at IS NULL ORDER BY id DESC LIMIT 1")
+    suspend fun getLastInsertedCategoryId(type: TransactionType): Long?
+
     @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE deleted_at IS NULL)")
     fun observeHasTransactions(): Flow<Boolean>
 

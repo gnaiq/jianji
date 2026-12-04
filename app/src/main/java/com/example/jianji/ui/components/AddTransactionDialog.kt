@@ -79,6 +79,7 @@ fun AddTransactionDialog(
     onDismiss: () -> Unit,
     onRequestAddCategory: (TransactionType) -> Unit = {},
     topCategoryIds: Map<TransactionType, List<Long>> = emptyMap(),
+    recentCategoryIds: Map<TransactionType, Long> = emptyMap(),
     initialDate: LocalDate? = null,
     initialTemplate: QuickTemplate? = null,
     onTemplateApplied: (QuickTemplate) -> Unit = {},
@@ -117,8 +118,7 @@ fun AddTransactionDialog(
         val ct = if (selectedType == TransactionType.EXPENSE) CategoryType.EXPENSE else CategoryType.INCOME
         val current = categories.find { it.id == selectedCategoryId }
         if (current == null || current.type != ct || current.isSystem) {
-            val available = categories.filter { it.type == ct && !it.isSystem }
-            selectedCategoryId = (available.firstOrNull { !it.isMajor } ?: available.firstOrNull())?.id
+            selectedCategoryId = defaultEntryCategory(categories, selectedType, recentCategoryIds[selectedType])?.id
         }
     }
 
@@ -135,8 +135,10 @@ fun AddTransactionDialog(
         mutableStateOf(preferences.getString("pinned_ids", "").orEmpty().split(',').mapNotNull(String::toLongOrNull))
     }
     val frequency = topCategoryIds[selectedType].orEmpty()
-    val topCategories = remember(filteredCategories, frequency, pinnedIds) {
-        quickEntryCategories(filteredCategories, pinnedIds, frequency)
+    val preferredId = originalCategoryId?.takeIf { id -> filteredCategories.any { it.id == id } }
+        ?: defaultEntryCategory(categories, selectedType, recentCategoryIds[selectedType])?.id
+    val topCategories = remember(filteredCategories, frequency, pinnedIds, preferredId) {
+        quickEntryCategories(filteredCategories, (listOfNotNull(preferredId) + pinnedIds).distinct(), frequency)
     }
     val dirty = selectedType != initialType || (categoryChanged && originalCategoryId != selectedCategoryId) ||
         selectedAccountId != originalAccountId || selectedToAccountId != originalToAccount ||
