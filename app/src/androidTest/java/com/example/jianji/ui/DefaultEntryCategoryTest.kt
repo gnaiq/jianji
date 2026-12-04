@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.espresso.Espresso.closeSoftKeyboard
 import com.example.jianji.data.*
 import com.example.jianji.ui.components.AddTransactionDialog
 import java.time.LocalDateTime
@@ -38,10 +39,14 @@ class DefaultEntryCategoryTest {
     }
     @Test fun recentCategoryIsSelectedAndLeadsCommonGrid() {
         show(recent = 3)
-        val recent = compose.onNodeWithTag("entry-category-3").assertIsSelected().fetchSemanticsNode().boundsInRoot
-        val travel = compose.onNodeWithTag("entry-category-1").fetchSemanticsNode().boundsInRoot
-        assertTrue(recent.top < travel.top || recent.left < travel.left)
-        compose.onNodeWithText("收入", substring = false).performClick()
+        closeSoftKeyboard()
+        compose.waitForIdle()
+        val recent = compose.onNodeWithTag("entry-category-3").performScrollTo()
+            .assertIsDisplayed().assertIsSelected().getUnclippedBoundsInRoot()
+        val travel = compose.onNodeWithTag("entry-category-1").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Recent category must precede travel: recent=$recent, travel=$travel",
+            recent.top < travel.top || recent.left < travel.left)
+        compose.onNodeWithText("收入", substring = false).performScrollTo().performClick()
         compose.onNodeWithTag("entry-category-4").assertIsSelected()
     }
     @Test fun editingKeepsOriginalCategoryInsteadOfMemory() {
