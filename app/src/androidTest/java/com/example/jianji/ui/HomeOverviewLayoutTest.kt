@@ -58,7 +58,12 @@ class HomeOverviewLayoutTest {
         val amount = compose.onNodeWithText("−¥99,999,999.99", useUnmergedTree = true).assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         amount.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        assertFalse("Large negative amount must not be clipped", layouts.single().hasVisualOverflow)
-        compose.onNodeWithText("已超支 ¥99,994,999.99", useUnmergedTree = true).assertIsDisplayed()
+        assertFalse("Large negative amount must not be clipped: size=${layouts.single().size}, " +
+            "width=${layouts.single().didOverflowWidth}, height=${layouts.single().didOverflowHeight}",
+            layouts.single().hasVisualOverflow)
+        val budget = compose.onNodeWithText("已超支 ¥99,994,999.99", useUnmergedTree = true).assertIsDisplayed()
+        val budgetLayouts = mutableListOf<TextLayoutResult>()
+        budget.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(budgetLayouts) }
+        assertFalse("Large budget amounts must not be clipped", budgetLayouts.single().hasVisualOverflow)
     }
 }

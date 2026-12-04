@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.jianji.ui.screens.MonthlyBudgetStatus
@@ -19,8 +20,7 @@ import com.example.jianji.ui.theme.LocalLedgerColors
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
-/** Compact by default; FlowRow lets full amounts wrap below labels at large font sizes. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Compact by default; measured text widths put full amounts below labels when necessary. */
 @Composable
 internal fun HomeOverviewCard(
     today: LocalDate,
@@ -71,22 +71,40 @@ internal fun HomeOverviewCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactMetric(label: String, value: String, color: Color, modifier: Modifier) {
-    FlowRow(
-        modifier = modifier.semantics(mergeDescendants = true) { contentDescription = "$label $value" },
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(0.dp)
-    ) {
-        Text(label, fontSize = 10.sp, lineHeight = 22.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(end = 4.dp))
-        Text(value, fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
-            color = color, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = AMOUNT_FONT_FEATURES))
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 22.sp)
+    val valueStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
+        fontFeatureSettings = AMOUNT_FONT_FEATURES
+    )
+    BoxWithConstraints(modifier.semantics(mergeDescendants = true) { contentDescription = "$label $value" }) {
+        val requiredWidth = with(density) {
+            (measurer.measure(label, labelStyle).size.width + measurer.measure(value, valueStyle).size.width).toDp()
+        } + 4.dp
+        val labelText: @Composable () -> Unit = {
+            Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val valueText: @Composable () -> Unit = {
+            Text(value, style = valueStyle, color = color)
+        }
+        if (requiredWidth <= maxWidth) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                labelText()
+                valueText()
+            }
+        } else {
+            // Measure the amount against the full cell width, never the space left after the label.
+            Column(Modifier.fillMaxWidth()) {
+                labelText()
+                valueText()
+            }
+        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactBudget(expense: Double, budget: Double) {
     val usage = monthlyBudgetUsage(expense, budget)
@@ -105,12 +123,24 @@ private fun CompactBudget(expense: Double, budget: Double) {
     Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         Spacer(Modifier.height(4.dp))
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (usage.status != MonthlyBudgetStatus.UNSET) {
-                Text("预算已用 ${(expense / budget * 100).coerceAtMost(99999.0).roundToInt()}%",
-                    fontSize = 10.sp, lineHeight = 16.sp, color = color, modifier = Modifier.padding(end = 8.dp))
+        val prefix = if (usage.status == MonthlyBudgetStatus.UNSET) "" else
+            "预算已用 ${(expense / budget * 100).coerceAtMost(99999.0).roundToInt()}%"
+        val budgetStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 16.sp)
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val requiredWidth = with(density) {
+                (measurer.measure(prefix, budgetStyle).size.width + measurer.measure(text, budgetStyle).size.width).toDp()
+            } + 8.dp
+            val budgetTexts: @Composable () -> Unit = {
+                if (prefix.isNotEmpty()) Text(prefix, style = budgetStyle, color = color)
+                Text(text, style = budgetStyle, color = color)
             }
-            Text(text, fontSize = 10.sp, lineHeight = 16.sp, color = color)
+            if (requiredWidth <= maxWidth) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { budgetTexts() }
+            } else {
+                Column(Modifier.fillMaxWidth()) { budgetTexts() }
+            }
         }
         if (usage.status != MonthlyBudgetStatus.UNSET) {
             Spacer(Modifier.height(3.dp))
