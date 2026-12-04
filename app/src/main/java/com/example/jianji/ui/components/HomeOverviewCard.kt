@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.jianji.ui.screens.MonthlyBudgetStatus
@@ -87,19 +88,17 @@ private fun CompactMetric(label: String, value: String, color: Color, modifier: 
         val labelText: @Composable () -> Unit = {
             Text(label, style = labelStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        val valueText: @Composable () -> Unit = {
-            Text(value, style = valueStyle, color = color)
-        }
-        if (requiredWidth <= maxWidth) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (requiredWidth + 1.dp <= maxWidth) {
+            Row(Modifier.fillMaxWidth()) {
                 labelText()
-                valueText()
+                Spacer(Modifier.width(4.dp))
+                Text(value, Modifier.weight(1f), style = valueStyle, color = color, textAlign = TextAlign.End)
             }
         } else {
-            // Measure the amount against the full cell width, never the space left after the label.
+            // Full-width constraints also avoid fractional glyph widths being rounded down.
             Column(Modifier.fillMaxWidth()) {
                 labelText()
-                valueText()
+                Text(value, Modifier.fillMaxWidth(), style = valueStyle, color = color)
             }
         }
     }
@@ -132,14 +131,20 @@ private fun CompactBudget(expense: Double, budget: Double) {
             val requiredWidth = with(density) {
                 (measurer.measure(prefix, budgetStyle).size.width + measurer.measure(text, budgetStyle).size.width).toDp()
             } + 8.dp
-            val budgetTexts: @Composable () -> Unit = {
-                if (prefix.isNotEmpty()) Text(prefix, style = budgetStyle, color = color)
-                Text(text, style = budgetStyle, color = color)
-            }
-            if (requiredWidth <= maxWidth) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { budgetTexts() }
+            if (requiredWidth + 1.dp <= maxWidth) {
+                Row(Modifier.fillMaxWidth()) {
+                    if (prefix.isNotEmpty()) {
+                        Text(prefix, style = budgetStyle, color = color)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(text, Modifier.weight(1f), style = budgetStyle, color = color,
+                        textAlign = if (prefix.isEmpty()) TextAlign.Start else TextAlign.End)
+                }
             } else {
-                Column(Modifier.fillMaxWidth()) { budgetTexts() }
+                Column(Modifier.fillMaxWidth()) {
+                    if (prefix.isNotEmpty()) Text(prefix, style = budgetStyle, color = color)
+                    Text(text, Modifier.fillMaxWidth(), style = budgetStyle, color = color)
+                }
             }
         }
         if (usage.status != MonthlyBudgetStatus.UNSET) {
